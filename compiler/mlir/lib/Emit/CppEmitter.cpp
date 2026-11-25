@@ -581,8 +581,8 @@ static std::string delayTapReadExpr(
   if (auto idAttr = delay->getAttrOfType<IntegerAttr>("pyc.loop_id")) {
     const int64_t raw = idAttr.getValue().getSExtValue();
     const unsigned dw = bitWidth(delay.getQ().getType());
-    if (auto da = delay->getAttrOfType<IntegerAttr>("depth")) {
-      const int64_t key = raw * 256 + da.getValue().getZExtValue();
+    if (auto da = delay.getDepth()) {
+      const int64_t key = raw * 256 + *da;
       auto it = delayLoopLines.find(key);
       if (it != delayLoopLines.end()) {
         long lane = 0;
@@ -868,13 +868,13 @@ static LogicalResult emitCombAssign(Operation &op, llvm::raw_ostream &os, NameTa
   }
   if (auto tap = dyn_cast<pyc::DelayTapOp>(op)) {
     auto delay = tap.getLine().getDefiningOp<pyc::DelayLineOp>();
-    auto depth = tap->getAttrOfType<IntegerAttr>("depth");
+    auto depth = tap.getDepth();
     if (!delay || !depth)
       return tap.emitError("invalid delay tap source or depth");
     assignExpr(tap.getTap(), tap.getTap().getType(), os, nt,
                [&](llvm::raw_ostream &e) {
                  e << delayTapReadExpr(delay,
-                                       static_cast<unsigned>(depth.getInt()),
+                                       static_cast<unsigned>(*depth),
                                        nt,
                                        delayLoopLines ? *delayLoopLines
                                                    : kEmptyDelayLoops);
@@ -1470,7 +1470,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       delayCtrlGroups;
   for (pyc::DelayLineOp dl : delayLines) {
     auto idAttr = dl->getAttrOfType<IntegerAttr>("pyc.loop_id");
-    auto depthAttr = dl->getAttrOfType<IntegerAttr>("depth");
+    auto depthAttr = dl.getDepth();
     if (!idAttr || !depthAttr) {
       unloopedDelays.push_back(dl);
       continue;
@@ -1484,7 +1484,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
                 IntegerAttr::get(IntegerType::get(dl->getContext(), 64),
                                  git->second));
     const int64_t key =
-        git->second * 256 + depthAttr.getValue().getZExtValue();
+        git->second * 256 + *depthAttr;
     delayLoopLines[key].push_back(dl);
   }
   llvm::SmallVector<int64_t> delayLoopIds;
@@ -1504,8 +1504,8 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     if (auto idAttr = delay->getAttrOfType<IntegerAttr>("pyc.loop_id")) {
       const int64_t raw = idAttr.getValue().getSExtValue();
       const unsigned dw = bitWidth(delay.getQ().getType());
-      if (auto da = delay->getAttrOfType<IntegerAttr>("depth")) {
-        const int64_t key = raw * 256 + da.getValue().getZExtValue();
+      if (auto da = delay.getDepth()) {
+        const int64_t key = raw * 256 + *da;
         auto it = delayLoopLines.find(key);
         if (it != delayLoopLines.end()) {
           long lane = 0;
@@ -1559,14 +1559,14 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   auto delayTapKey = [&](pyc::DelayTapOp tap) { return nt.get(tap.getTap()); };
   auto fifoKey = [&](pyc::FifoOp f) { return nt.get(f.getInReady()); };
   auto memKey = [&](pyc::AsyncMemNMOp m) -> std::string {
-    if (auto nameAttr = m->getAttrOfType<StringAttr>("name"))
-      return sanitizeId(nameAttr.getValue());
+    if (auto nameAttr = m.getName())
+      return sanitizeId(*nameAttr);
     return m.getRdatas().empty() ? "" : nt.get(*m.getRdatas().begin());
   };
   llvm::DenseMap<Operation *, std::string> syncMemNMInstName;  // NM names, filled post-sort
   auto syncMemNMKey = [&](pyc::SyncMemNMOp m) -> std::string {
-    if (auto nameAttr = m->getAttrOfType<StringAttr>("name"))
-      return sanitizeId(nameAttr.getValue());
+    if (auto nameAttr = m.getName())
+      return sanitizeId(*nameAttr);
     return m.getRdatas().empty() ? "" : nt.get(*m.getRdatas().begin());
   };
   auto cdcKey = [&](pyc::CdcSyncOp s) { return nt.get(s.getOut()); };
@@ -1585,8 +1585,8 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     unsigned nmSeq = 0;
     for (auto mem : syncMemNMs) {
       std::string instName = "m" + std::to_string(nmSeq++) + "_inst";
-      if (auto nameAttr = mem->getAttrOfType<StringAttr>("name"))
-        instName = sanitizeId(nameAttr.getValue());
+      if (auto nameAttr = mem.getName())
+        instName = sanitizeId(*nameAttr);
       syncMemNMInstName.try_emplace(mem.getOperation(), instName);
     }
   }
@@ -1697,8 +1697,8 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
 
       std::string childType = sanitizeId(ext ? ext.getSymName() : callee.getSymName());
       std::string base = "inst";
-      if (auto nameAttr = inst->getAttrOfType<StringAttr>("name"))
-        base = sanitizeId(nameAttr.getValue());
+      if (auto nameAttr = inst.getName())
+        base = sanitizeId(*nameAttr);
       else
         base = childType + std::string("_inst");
       std::string seg = base;
@@ -1757,8 +1757,8 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     unsigned nmSeq = 0;
     for (auto mem : asyncMemNMs) {
       std::string instName = "am" + std::to_string(nmSeq++) + "_inst";
-      if (auto nameAttr = mem->getAttrOfType<StringAttr>("name"))
-        instName = sanitizeId(nameAttr.getValue());
+      if (auto nameAttr = mem.getName())
+        instName = sanitizeId(*nameAttr);
       asyncMemNMInstName.try_emplace(mem.getOperation(), instName);
     }
   }
@@ -2138,8 +2138,8 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
             for (auto tap : delayTaps) {
               if (tap.getLine() != q)
                 continue;
-              auto d = tap->getAttrOfType<IntegerAttr>("depth");
-              if (d && d.getInt() == tapDepth) {
+              auto d = tap.getDepth();
+              if (d && static_cast<int64_t>(*d) == tapDepth) {
                 matchingTap = tap;
                 break;
               }
@@ -2163,9 +2163,9 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
                             "pyc.loop_id")) {
                       const int64_t raw = idAttr.getValue().getSExtValue();
                       const unsigned dw = bitWidth(srcDelay.getQ().getType());
-                      if (auto da = srcDelay->getAttrOfType<IntegerAttr>("depth")) {
+                      if (auto da = srcDelay.getDepth()) {
                         const int64_t key = raw * 256 +
-                                            da.getValue().getZExtValue();
+                                            *da;
                         if (auto it = delayLoopLines.find(key);
                             it != delayLoopLines.end()) {
                           long lane = 0;
@@ -2398,23 +2398,21 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     unsigned w = bitWidth(delay.getQ().getType());
     if (w == 0)
       return delay.emitError("invalid delay_line width");
-    auto depthAttr = delay->getAttrOfType<IntegerAttr>("depth");
-    if (!depthAttr)
+    auto depth = delay.getDepth();
+    if (!depth)
       return delay.emitError("missing integer attribute `depth`");
-    auto depth = depthAttr.getValue().getZExtValue();
-    os << "  pyc::cpp::pycDelayLine<" << w << ", " << depth << "> *" << nt.get(delay.getQ())
+    os << "  pyc::cpp::pycDelayLine<" << w << ", " << *depth << "> *" << nt.get(delay.getQ())
        << "_inst = nullptr;\n";
   }
   for (auto fifo : fifos) {
     unsigned w = bitWidth(fifo.getOutData().getType());
     if (w == 0)
       return fifo.emitError("invalid fifo width");
-    auto depthAttr = fifo->getAttrOfType<IntegerAttr>("depth");
-    if (!depthAttr)
+    auto depth = fifo.getDepth();
+    if (!depth)
       return fifo.emitError("missing integer attribute `depth`");
-    auto depth = depthAttr.getValue().getZExtValue();
     std::string instName = nt.get(fifo.getInReady()) + "_inst";
-    os << "  pyc::cpp::pycFifo<" << w << ", " << depth << "> " << instName << ";\n";
+    os << "  pyc::cpp::pycFifo<" << w << ", " << *depth << "> " << instName << ";\n";
     os << "  bool " << instName << "_eval_cache_valid = false;\n";
     os << "  " << cppType(fifo.getInValid().getType()) << " " << instName << "_eval_cache_in_valid{};\n";
     os << "  std::uint64_t " << instName << "_eval_cache_in_valid_ver = 1ull;\n";
@@ -2442,15 +2440,14 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     if (dataW == 0)
       return mem.emitError("invalid async_mem_nm data width");
 
-    auto depthAttr = mem->getAttrOfType<IntegerAttr>("depth");
-    if (!depthAttr)
+    auto depth = mem.getDepth();
+    if (!depth)
       return mem.emitError("missing integer attribute `depth`");
-    auto depth = depthAttr.getValue().getZExtValue();
     unsigned rp = mem.getRens().size();
     unsigned wp = mem.getWvalids().size();
 
     std::string instName = asyncMemNMInstName.lookup(mem.getOperation());
-    os << "  pyc::cpp::pycAsyncMemNM<" << addrW << ", " << dataW << ", " << depth << ", " << rp
+    os << "  pyc::cpp::pycAsyncMemNM<" << addrW << ", " << dataW << ", " << *depth << ", " << rp
        << ", " << wp << "> *" << instName << " = nullptr;\n";
     os << "  bool " << instName << "_eval_cache_valid = false;\n";
     for (unsigned k = 0; k < rp; ++k) {
@@ -2472,15 +2469,14 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     if (dataW == 0)
       return mem.emitError("invalid sync_mem_nm data width");
 
-    auto depthAttr = mem->getAttrOfType<IntegerAttr>("depth");
-    if (!depthAttr)
+    auto depth = mem.getDepth();
+    if (!depth)
       return mem.emitError("missing integer attribute `depth`");
-    auto depth = depthAttr.getValue().getZExtValue();
     unsigned rp = mem.getRens().size();
     unsigned wp = mem.getWvalids().size();
 
     std::string instName = syncMemNMInstName.lookup(mem.getOperation());
-    os << "  pyc::cpp::pycSyncMemNM<" << addrW << ", " << dataW << ", " << depth << ", " << rp
+    os << "  pyc::cpp::pycSyncMemNM<" << addrW << ", " << dataW << ", " << *depth << ", " << rp
        << ", " << wp << ", "
        << (mem.getReadMode() == "old" ? "true" : "false")
        << "> *" << instName << " = nullptr;\n";
@@ -2489,12 +2485,11 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     unsigned w = bitWidth(fifo.getOutData().getType());
     if (w == 0 || w > 64)
       return fifo.emitError("C++ emitter only supports async_fifo widths 1..64 in the prototype");
-    auto depthAttr = fifo->getAttrOfType<IntegerAttr>("depth");
-    if (!depthAttr)
+    auto depth = fifo.getDepth();
+    if (!depth)
       return fifo.emitError("missing integer attribute `depth`");
-    auto depth = depthAttr.getValue().getZExtValue();
     std::string instName = nt.get(fifo.getInReady()) + "_inst";
-    os << "  pyc::cpp::pycAsyncFifo<" << w << ", " << depth << "> " << instName << ";\n";
+    os << "  pyc::cpp::pycAsyncFifo<" << w << ", " << *depth << "> " << instName << ";\n";
     os << "  bool " << instName << "_eval_cache_valid = false;\n";
     os << "  " << cppType(fifo.getInRst().getType()) << " " << instName << "_eval_cache_in_rst{};\n";
     os << "  std::uint64_t " << instName << "_eval_cache_in_rst_ver = 1ull;\n";
@@ -2602,7 +2597,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     os << (firstInit ? " :\n" : ",\n");
     firstInit = false;
     unsigned w = bitWidth(fifo.getOutData().getType());
-    auto depth = fifo->getAttrOfType<IntegerAttr>("depth").getValue().getZExtValue();
+    auto depth = *fifo.getDepth();
     (void)w;
     (void)depth;
     os << "      " << nt.get(fifo.getInReady()) << "_inst(" << nt.get(fifo.getClk()) << ", " << nt.get(fifo.getRst())
@@ -2668,19 +2663,19 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       if (!firstDL)
         os << ", ";
       firstDL = false;
-      auto da = dl->getAttrOfType<IntegerAttr>("depth");
+      auto da = dl.getDepth();
       const unsigned words =
           (bitWidth(dl.getQ().getType()) + 63u) / 64u;
       os << "{" << nt.get(dl.getQ()) << ".data(), " << nt.get(dl.getNext())
          << ".data(), &" << nt.get(dl.getRst()) << ", &" << nt.get(dl.getEn())
          << ", " << nt.get(dl.getInit()) << ".data(), "
-         << da.getValue().getZExtValue() << "u, " << words << "u}";
+         << *da << "u, " << words << "u}";
     }
     os << "});\n";
   }
   for (auto delay : delayLines) {
     unsigned w = bitWidth(delay.getQ().getType());
-    auto depth = delay->getAttrOfType<IntegerAttr>("depth").getValue().getZExtValue();
+    auto depth = *delay.getDepth();
     os << "    " << nt.get(delay.getQ()) << "_inst = new pyc::cpp::pycDelayLine<" << w << ", " << depth
        << ">(";
     os << nt.get(delay.getClk()) << ", " << nt.get(delay.getRst()) << ", " << nt.get(delay.getEn()) << ", "
@@ -2693,10 +2688,9 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       return mem.emitError("C++ emitter only supports integer sync_mem_nm types");
     unsigned addrW = addrTy.getWidth();
     unsigned dataW = dataTy.getWidth();
-    auto depthAttr = mem->getAttrOfType<IntegerAttr>("depth");
-    if (!depthAttr)
+    auto depth = mem.getDepth();
+    if (!depth)
       return mem.emitError("missing integer attribute `depth`");
-    auto depth = depthAttr.getValue().getZExtValue();
     unsigned rp = mem.getRens().size();
     unsigned wp = mem.getWvalids().size();
     std::string instName = syncMemNMInstName.lookup(mem.getOperation());
@@ -2724,8 +2718,8 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       unsigned entryBytes = (dataW + 7) / 8;
       unsigned words = (dataW + 63) / 64;
       os << "      static constexpr std::uint64_t nm_init_" << instName << "["
-         << (depth * words) << "] = {";
-      for (std::uint64_t e = 0; e < depth; ++e) {
+         << (*depth * words) << "] = {";
+      for (std::uint64_t e = 0; e < *depth; ++e) {
         for (unsigned w = 0; w < words; ++w) {
           std::uint64_t val = 0;
           unsigned byteBase = w * 8;
@@ -2741,7 +2735,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       os << "};\n";
       initArg = ", nm_init_" + instName;
     }
-    os << "      " << instName << " = new pyc::cpp::pycSyncMemNM<" << addrW << ", " << dataW << ", " << depth
+    os << "      " << instName << " = new pyc::cpp::pycSyncMemNM<" << addrW << ", " << dataW << ", " << *depth
        << ", " << rp << ", " << wp << ", "
        << (mem.getReadMode() == "old" ? "true" : "false") << ">("
        << nt.get(mem.getClk()) << ", "
@@ -2757,10 +2751,10 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       return mem.emitError("C++ emitter only supports integer async_mem_nm types");
     unsigned addrW = addrTy.getWidth();
     unsigned dataW = dataTy.getWidth();
-    auto depthAttr = mem->getAttrOfType<IntegerAttr>("depth");
-    if (!depthAttr)
+    auto depthO = mem.getDepth();
+    if (!depthO)
       return mem.emitError("missing integer attribute `depth`");
-    auto depth = depthAttr.getValue().getZExtValue();
+    const int64_t depth = *depthO;
     unsigned rp = mem.getRens().size();
     unsigned wp = mem.getWvalids().size();
     std::string instName = asyncMemNMInstName.lookup(mem.getOperation());
@@ -4437,18 +4431,18 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   auto emitTapUpdates = [&](llvm::StringRef indent) -> LogicalResult {
     for (auto tap : delayTaps) {
       auto delay = tap.getLine().getDefiningOp<pyc::DelayLineOp>();
-      auto depth = tap->getAttrOfType<IntegerAttr>("depth");
+      auto depth = tap.getDepth();
       if (!delay || !depth)
         return tap.emitError("invalid delay tap source or depth");
       std::string tapExpr;
       if (auto idAttr = delay->getAttrOfType<IntegerAttr>("pyc.loop_id")) {
         // The tap's own depth indexes the stage, not the loop; the loop
         // key is (clock id, lane depth).
-        if (auto da = delay->getAttrOfType<IntegerAttr>("depth")) {
+        if (auto da = delay.getDepth()) {
           const unsigned w = bitWidth(delay.getQ().getType());
           const int64_t key =
               idAttr.getValue().getSExtValue() * 256 +
-              da.getValue().getZExtValue();
+              *da;
           auto it = delayLoopLines.find(key);
           if (it != delayLoopLines.end()) {
             long lane = 0;
@@ -4461,13 +4455,13 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
               tapExpr = "delay_loop_" + std::to_string(key) +
                         ".lane_tap_next<" + std::to_string(w) + ">(" +
                         std::to_string(lane) + "u, " +
-                        std::to_string(depth.getValue().getZExtValue()) + "u)";
+                        std::to_string(*depth) + "u)";
           }
         }
       }
       if (tapExpr.empty())
         tapExpr = nt.get(delay.getQ()) + "_inst->tap_next(" +
-                  std::to_string(depth.getInt()) + "u)";
+                  std::to_string(*depth) + "u)";
       os << indent << nt.get(tap.getTap()) << "_qNext = " << tapExpr << ";\n";
     }
     return success();
