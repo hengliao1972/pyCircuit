@@ -6,6 +6,7 @@
 #include <vector>
 
 #include "pyc_bits.hpp"
+#include "pyc_change_scheduler.hpp"
 
 namespace pyc::cpp {
 
@@ -151,7 +152,7 @@ public:
           q[w] = next[w];
         }
         if (changed)
-          dirty_[i >> 6] |= std::uint64_t{1} << (i & 63);
+          mark_bit(dirty_.data(), i);
       }
     }
     return dirty_;
@@ -191,7 +192,7 @@ public:
             mask |= changed << (i - base);
           }
         }
-        dirty_[base >> 6] |= mask;
+        or_word(dirty_.data(), base >> 6, mask);
       }
       // Only lanes a consumer bound via lane_pending() carry write-intent
       // bookkeeping: an untouched probe costs nothing. No qNext mirror: the
@@ -429,9 +430,9 @@ public:
           head_[i] = next_head(i, lane.depth);
         }
         pending_[i] = 0;
-        advanced_[i >> 6] |= std::uint64_t{1} << (i & 63);
+        mark_bit(advanced_.data(), i);
         if (changed)
-          dirty_[i >> 6] |= std::uint64_t{1} << (i & 63);
+          mark_bit(dirty_.data(), i);
       }
     }
     return CommitResult{dirty_, advanced_};
