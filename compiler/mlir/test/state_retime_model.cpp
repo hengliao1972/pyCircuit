@@ -26,9 +26,15 @@ int main() {
     model.in = pyc::cpp::Wire<8>(input);
     model.rhs = pyc::cpp::Wire<8>(rhs);
     model.clk = pyc::cpp::Wire<1>(0);
-    model.step();
+    model.eval();
+    model.tick();
+    model.transfer();
+    model.eval();
     model.clk = pyc::cpp::Wire<1>(1);
-    model.step();
+    model.eval();
+    model.tick();
+    model.transfer();
+    model.eval();
 
     if (reset) {
       q0 = 3;

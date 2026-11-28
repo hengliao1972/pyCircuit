@@ -18,9 +18,15 @@ int main() {
     model.en = pyc::cpp::Wire<1>(enable ? 1 : 0);
     model.in = pyc::cpp::Wire<8>(input);
     model.clk = pyc::cpp::Wire<1>(0);
-    model.step();
+    model.eval();
+    model.tick();
+    model.transfer();
+    model.eval();
     model.clk = pyc::cpp::Wire<1>(1);
-    model.step();
+    model.eval();
+    model.tick();
+    model.transfer();
+    model.eval();
 
     if (reset) {
       for (auto &value : history)
