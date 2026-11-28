@@ -90,9 +90,11 @@ grep -q '_pyc_change_schedule_slot{{0u, 1u, 2u, 3u, 4u}}' \
 grep -q 'DirtyBitset<' "${dirty_cpp}"
 # Fanout wakes emit as (word, mask) pairs ORed through DirtyBitset::markWordUnchecked;
 # comb_1 fans out to combs {1, 2} = word 0, mask 0x6.
-grep -q 'std::array<std::pair<unsigned, std::uint64_t>, 1> _pyc_direct_fanout_.*{{0u, 0x6ull}}' \
-  "${dirty_cpp}"
-test "$(grep -c '_pyc_direct_fanout_' "${dirty_cpp}")" -eq 6
+# Single-word comb->comb fanouts emit as direct markWordUnchecked calls;
+# multi-word fanouts keep the constexpr (word, mask) table form. The main
+# fixture's comb_1 fans out to combs {1, 2} = word 0, mask 0x6.
+grep -q '_pyc_comb_dirty.markWordUnchecked(0u, 0x6ull);' "${dirty_cpp}"
+test "$(grep -c '_pyc_comb_dirty.markWordUnchecked' "${dirty_cpp}")" -eq 3
 
 python3 -m pycircuit.cli emit "${STATE_PY}" -o "${OUT}/comb_dirty_state.pyc"
 state_dir="${OUT}/state"
@@ -114,7 +116,7 @@ grep -q 'FusedLaneWake<' "${state_cpp}"
 grep -qE '\.apply\(reg_loop_[0-9]+\.(direct_commit_marked|direct_commit|commit)\(' "${state_cpp}"
 # No markWordUnchecked assertion here: with one comb per module the state
 # fixture has no comb→comb fanout; that contract is covered by the main
-# fixture's _pyc_direct_fanout_ table assertion above.
+# fixture's direct markWordUnchecked assertions above.
 "${CXX}" -std=c++17 -O0 \
   -I"${state_dir}" -I"${ROOT}/.pycircuit_out/toolchain/install/include" \
   "${STATE_DRIVER}" \
@@ -128,7 +130,6 @@ mkdir -p "${instance_dir}"
 "${PYCC}" "${OUT}/comb_dirty_instance.pyc" --emit=cpp \
   -o "${instance_dir}/comb_dirty_instance.cpp" "${common[@]}"
 instance_cpp="${instance_dir}/comb_dirty_instance.cpp"
-grep -q '_pyc_direct_fanout_' "${instance_cpp}"
 grep -q '_pyc_comb_dirty.markWordUnchecked' "${instance_cpp}"
 "${CXX}" -std=c++17 -O0 \
   -I"${instance_dir}" -I"${ROOT}/.pycircuit_out/toolchain/install/include" \
@@ -144,7 +145,6 @@ mkdir -p "${primitive_dir}"
 primitive_cpp="${primitive_dir}/comb_dirty_primitives.cpp"
 for required in \
   'DirtyBitset<' \
-  '_pyc_direct_fanout_' \
   'kInReadyChanged' \
   'kOutValidChanged' \
   'kOutDataChanged' \
