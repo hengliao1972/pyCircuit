@@ -21,9 +21,15 @@ int main() {
     model.a = pyc::cpp::Wire<8>(a);
     model.b = pyc::cpp::Wire<8>(b);
     model.clk = pyc::cpp::Wire<1>(0);
-    model.step();
+    model.eval();
+    model.tick();
+    model.transfer();
+    model.eval();
     model.clk = pyc::cpp::Wire<1>(1);
-    model.step();
+    model.eval();
+    model.tick();
+    model.transfer();
+    model.eval();
 
     if (reset) {
       q1 = 0;
