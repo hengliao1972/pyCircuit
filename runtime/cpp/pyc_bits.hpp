@@ -617,10 +617,8 @@ constexpr Wire<OutWidth> sext(Wire<InWidth> v) {
   // Fill above the sign bit with 1s.
   unsigned signWord = (InWidth - 1) / Wire<OutWidth>::kWordBits;
   unsigned signBit = (InWidth - 1) % Wire<OutWidth>::kWordBits;
-  std::uint64_t topFill = ~std::uint64_t{0};
-  if (signBit < 63)
-    topFill = (~std::uint64_t{0}) << (signBit + 1u);
-  out.setWord(signWord, out.word(signWord) | topFill);
+  if (signBit < Wire<OutWidth>::kWordBits - 1)
+    out.setWord(signWord, out.word(signWord) | ((~std::uint64_t{0}) << (signBit + 1u)));
   for (unsigned i = signWord + 1; i < Wire<OutWidth>::kWords; i++)
     out.setWord(i, ~std::uint64_t{0});
   return out;
