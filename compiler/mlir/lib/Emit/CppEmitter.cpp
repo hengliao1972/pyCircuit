@@ -2618,6 +2618,11 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
        << nt.get(r.getNext()) << ", " << nt.get(r.getInit()) << ", " << nt.get(r.getQ()) << ");\n";
   }
   for (int64_t loopId : regLoopIds) {
+    // Very large constructors (flatten mode collapses every module into one)
+    // can hit a clang codegen bug that silently drops the implicit default
+    // construction of these members, leaving loop state uninitialized.
+    // Re-run construction explicitly before the first registration.
+    os << "    new (&" << regLoopName(loopId) << ") pyc::cpp::RegLoop();\n";
     os << "    " << regLoopName(loopId) << ".add_lanes({";
     bool firstLane = true;
     for (pyc::RegOp r : regLoopRegs[loopId]) {
@@ -2634,6 +2639,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     os << "});\n";
   }
   for (int64_t dbk : delayLoopIds) {
+    os << "    new (&delay_loop_" << dbk << ") pyc::cpp::DelayLoop();\n";
     os << "    delay_loop_" << dbk << ".add_lanes({";
     bool firstDL = true;
     for (pyc::DelayLineOp dl : delayLoopLines[dbk]) {
