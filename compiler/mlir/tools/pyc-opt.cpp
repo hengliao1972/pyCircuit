@@ -59,7 +59,7 @@ static void forceLinkPycPasses() {
   (void)pyc::createLowerSCFToPYCStaticPass();
   (void)pyc::createCheckFlatTypesPass();
   (void)pyc::createPrunePortsPass();
-  (void)pyc::createCppPlacementPass(pyc::CppEmitterOptions::kDefaultCombChunkNodes);
+  (void)pyc::createCppPlacementPass();
   (void)pyc::createFlattenInstancesPass();
   (void)pyc::createEliminateDeadStatePass();
   (void)pyc::createEliminateDeadInstancesPass();

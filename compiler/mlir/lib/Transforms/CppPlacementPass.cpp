@@ -368,7 +368,7 @@ static void assignCombOpMethods(pyc::CombOp comb, unsigned combIdx, unsigned com
   }
 
   // Small combs stay in one method: eval_comb_N.
-  const bool chunk = combOps.size() > combChunkNodes;
+  const bool chunk = combChunkNodes > 0 && combOps.size() > combChunkNodes;
   if (!chunk) {
     std::string m = methodForCombPart(combIdx, 0, false);
     for (Operation *op : combOps) {
@@ -744,7 +744,7 @@ struct CppPlacementPass
     : public PassWrapper<CppPlacementPass, OperationPass<ModuleOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(CppPlacementPass)
 
-  CppPlacementPass(unsigned chunkNodes = CppEmitterOptions::kDefaultCombChunkNodes,
+  CppPlacementPass(unsigned chunkNodes = 0,
                    std::string planPath = {})
       : combChunkNodes(chunkNodes), traceCodegenPlanPath(std::move(planPath)) {}
 
@@ -756,10 +756,8 @@ struct CppPlacementPass
 
   void runOnOperation() override {
     ModuleOp module = getOperation();
-    if (combChunkNodes == 0) {
-      module.emitError("pyc-cpp-placement requires combChunkNodes > 0");
-      return signalPassFailure();
-    }
+    // combChunkNodes == 0 is a legal configuration: chunking disabled. Every
+    // comb stays a single method and the module attr records the policy.
     setModuleCombChunkNodes(module, combChunkNodes);
 
     ObservationPlans plans;

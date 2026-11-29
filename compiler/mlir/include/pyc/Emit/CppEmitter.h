@@ -66,18 +66,16 @@ struct CppEmitterOptions {
     Module,
   };
 
-  /// Default comb/eval chunk size (pycc placement pass and emitter both use this).
-  static constexpr unsigned kDefaultCombChunkNodes = 256;
-
   SplitMode splitMode = SplitMode::None;
   unsigned shardThresholdLines = 120000;
   unsigned shardThresholdBytes = 4 * 1024 * 1024;
   // Chunk full-topology eval bodies to avoid mega-functions that are expensive
-  // for downstream C++ compilers.
-  unsigned evalTopoChunkNodes = kDefaultCombChunkNodes;
+  // for downstream C++ compilers. 0 disables chunking; the default policy is
+  // owned by the frontend CLI, which always passes an explicit value.
+  unsigned evalTopoChunkNodes = 0;
   // Chunk fused comb helpers to avoid single mega-functions that dominate
-  // downstream C++ TU cost even after file sharding.
-  unsigned combChunkNodes = kDefaultCombChunkNodes;
+  // downstream C++ TU cost even after file sharding. 0 disables chunking.
+  unsigned combChunkNodes = 0;
   // Sibling-instance parallelism (1 = serial and byte-identical to the serial
   // emitter, 0 = one worker per hardware core capped at the max fork width,
   // N >= 2 = fork the independent instances of one stage onto an N-way

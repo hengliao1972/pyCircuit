@@ -40,7 +40,7 @@ std::unique_ptr<::mlir::Pass> createFlattenInstancesPass();
 /// Named values stay on the struct so probes and VCD sampling keep stable
 /// addresses. A trace codegen plan, when given, must name fields that exist.
 std::unique_ptr<::mlir::Pass>
-createCppPlacementPass(unsigned combChunkNodes,
+createCppPlacementPass(unsigned combChunkNodes = 0,
                        std::string traceCodegenPlanPath = {});
 
 /// Phase runners shared with the unified StateOptimizePass. Defined next to

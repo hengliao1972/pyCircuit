@@ -152,7 +152,7 @@ static llvm::cl::opt<unsigned> cppShardThresholdBytes(
 
 static llvm::cl::opt<unsigned> cppShardMaxAstNodes(
     "cpp-shard-max-ast-nodes",
-    llvm::cl::desc("Chunk large eval topologies into helper methods (node budget per chunk; 0=default policy)"),
+    llvm::cl::desc("Chunk large eval topologies into helper methods (node budget per chunk; 0 disables chunking)"),
     llvm::cl::init(0));
 
 static llvm::cl::opt<unsigned> cppParallelInstances(
@@ -2371,8 +2371,7 @@ int main(int argc, char **argv) {
     return 1;
   }
 
-  const unsigned cppCombChunkNodes = cppShardMaxAstNodes > 0 ? cppShardMaxAstNodes
-                                                           : pyc::CppEmitterOptions::kDefaultCombChunkNodes;
+  const unsigned cppCombChunkNodes = cppShardMaxAstNodes;
 
   // Cleanup + optimization pipeline tuned for netlist-style emission.
   PassManager pm(&ctx);
