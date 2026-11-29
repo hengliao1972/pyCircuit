@@ -588,8 +588,6 @@ static LogicalResult emitCombAssign(Operation &op, llvm::raw_ostream &os, NameTa
       (void)ps->emitLocalDeclIfNeeded(v, v.getType(), nt.get(v), os);
   }
   if (auto c = dyn_cast<arith::ConstantOp>(op)) {
-    if (getValueCppStorage(c.getResult()) == CppStorageKind::Struct)
-      return success(); // member constant: initialized once at declaration
     auto value = dyn_cast<IntegerAttr>(c.getValue());
     unsigned w = bitWidth(c.getType());
     if (!value || w == 0)
@@ -614,8 +612,6 @@ static LogicalResult emitCombAssign(Operation &op, llvm::raw_ostream &os, NameTa
     return success();
   }
   if (auto c = dyn_cast<pyc::ConstantOp>(op)) {
-    if (getValueCppStorage(c.getResult()) == CppStorageKind::Struct)
-      return success(); // member constant: initialized once at declaration
     unsigned w = bitWidth(c.getType());
     if (w == 0)
       return c.emitError("invalid constant width");
@@ -1271,7 +1267,6 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   struct Decl {
     std::string name;
     Type ty;
-    std::string init; // "{0x..ull,...}" for constants; empty => default {}
   };
   std::vector<Decl> decls;
   decls.reserve(256);
@@ -1279,43 +1274,12 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     for (Value r : op->getResults()) {
       if (getValueCppStorage(r) != CppStorageKind::Struct)
         continue;
-      std::string init;
-      unsigned w = bitWidth(r.getType());
-      const llvm::APInt *cbits = nullptr;
-      llvm::APInt stored;
-      if (auto c = dyn_cast_or_null<arith::ConstantOp>(r.getDefiningOp())) {
-        if (auto value = dyn_cast<IntegerAttr>(c.getValue())) {
-          stored = value.getValue();
-          cbits = &stored;
-        }
-      } else if (auto c = dyn_cast_or_null<pyc::ConstantOp>(r.getDefiningOp())) {
-        stored = c.getValueAttr().getValue();
-        cbits = &stored;
-      }
-      if (cbits && w > 0) {
-        unsigned words = (w + 63u) / 64u;
-        init = "{";
-        for (unsigned i = 0; i < words; ++i) {
-          if (i)
-            init += ", ";
-          init += "0x" +
-                  llvm::utohexstr(cbits->extractBitsAsZExtValue(
-                      std::min(64u, w - i * 64u), i * 64u)) +
-                  "ull";
-        }
-        init += "}";
-      }
-      decls.push_back(Decl{nt.get(r), r.getType(), std::move(init)});
+      decls.push_back(Decl{nt.get(r), r.getType()});
     }
   });
   std::sort(decls.begin(), decls.end(), [](const Decl &a, const Decl &b) { return a.name < b.name; });
-  for (const Decl &d : decls) {
-    os << "  " << cppType(d.ty) << " " << d.name;
-    if (d.init.empty())
-      os << "{};\n";
-    else
-      os << " = " << cppType(d.ty) << d.init << ";\n";
-  }
+  for (const Decl &d : decls)
+    os << "  " << cppType(d.ty) << " " << d.name << "{};\n";
   os << "\n";
 
   // Sequential primitive instances.
