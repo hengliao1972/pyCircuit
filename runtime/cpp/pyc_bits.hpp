@@ -121,8 +121,7 @@ public:
     maskTop();
   }
 
-  explicit Bits(std::initializer_list<word_type> words) {
-    words_.fill(0);
+  constexpr explicit Bits(std::initializer_list<word_type> words) {
     unsigned i = 0;
     for (word_type w : words) {
       if (i >= kWords)
