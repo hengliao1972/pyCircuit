@@ -9,6 +9,19 @@
 
 namespace pyc::cpp {
 
+// Word-level bitmap primitives shared by the fixed-capacity DirtyBitset and
+// the runtime-sized per-lane bitmaps (RegLoop/DelayLoop dirty words). One
+// convention everywhere: bit i of word i/64 is item i, 64 items per word,
+// LSB first.
+inline void mark_bit(std::uint64_t *words, std::size_t i) noexcept {
+  words[i >> 6] |= std::uint64_t{1} << (i & 63);
+}
+
+inline void or_word(std::uint64_t *words, std::size_t word,
+                    std::uint64_t mask) noexcept {
+  words[word] |= mask;
+}
+
 // Fixed-capacity dirty set keyed by precomputed topological rank. Marking an
 // already-dirty rank coalesces the duplicate, and takeNext always removes the
 // smallest rank. All storage is inline; no operation allocates.
