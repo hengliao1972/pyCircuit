@@ -17,7 +17,7 @@ namespace pyc::cpp {
 // VCD paths need no adaptation.
 //
 // Semantics contract (matches the per-object pycReg / pycDelayLine):
-//   compute(clkNow)   == tick_compute(clkNow) for every lane: one entry that
+//   compute(clkNow)   == tick_sample(clkNow) for every lane: one entry that
 //     detects the edge from the level stored on the previous tick (rising
 //     samples, falling drops the uncommitted sample, unchanged keeps the
 //     no-sample path), so callers pass the level instead of picking a verb.

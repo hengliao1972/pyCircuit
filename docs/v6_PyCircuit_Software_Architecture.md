@@ -322,7 +322,7 @@ endmodule
 |------|------|
 | `eval_comb_pass()` | 拓扑序执行一遍组合逻辑（assign / 融合的 `eval_comb_N()` 分块 / assert） |
 | `eval()` | **固定点迭代**：组合 ↔ 子模块/原语交替求值直至收敛（输入指纹缓存避免重复算），最后写输出端口 |
-| `tick_compute()` / `tick_commit()` | 两阶段时钟沿：先算所有寄存器/FIFO/mem 的 next（含子模块），再统一提交——保证无竞态 |
+| `tick_sample()` / `tick_commit()` | 两阶段时钟沿：先算所有寄存器/FIFO/mem 的 next（含子模块），再统一提交——保证无竞态 |
 | `step()` | `comb → tick → commit → comb`，即一个完整时钟周期 |
 
 ### 规模控制

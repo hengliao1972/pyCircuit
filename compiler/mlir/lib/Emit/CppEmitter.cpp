@@ -4191,7 +4191,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
 
   os << "  }\n\n";
 
-  // tick/transfer: two-phase sequential update (hierarchy-aware).
+  // tick_sample/tick_commit: two-phase sequential update (hierarchy-aware).
   //
   // Large designs can produce enormous tick bodies (notably JanusBccBackendCompat), which
   // makes a single translation unit fragile and slow to compile. Split tick into helper
@@ -4230,7 +4230,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
             for (unsigned j = 0; j < inst.getNumOperands(); ++j)
               os << indent << ii.member << "->" << ii.inPorts[j] << " = "
                  << nt.get(inst.getOperand(j)) << ";\n";
-            os << indent << ii.member << "->tick();\n";
+            os << indent << ii.member << "->tick_sample();\n";
           });
     }
     os << "  }\n\n";
@@ -4240,12 +4240,12 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     os << "  inline void transfer_part_" << partIdx << "() {\n";
     // Sub-modules.
     for (unsigned i = begin; i < end && i < instInfos.size(); ++i)
-      os << "    " << instInfos[i].member << "->transfer();\n";
+      os << "    " << instInfos[i].member << "->tick_commit();\n";
     os << "  }\n\n";
   };
 
   // Parallel path: one tiny method per instance, so the fork body stays a flat
-  // switch and tick/transfer can fork every submodule in one group
+  // switch and tick_sample/tick_commit can fork every submodule in one group
   // (next-state sampling and commit are independent per instance: each reads
   // only its own ports and its own inputs, and writes only its own state).
   auto emitTickInstanceMethods = [&](unsigned idx) {
@@ -4257,11 +4257,11 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
           for (unsigned j = 0; j < inst.getNumOperands(); ++j)
             os << indent << ii.member << "->" << ii.inPorts[j] << " = "
                << nt.get(inst.getOperand(j)) << ";\n";
-          os << indent << ii.member << "->tick();\n";
+          os << indent << ii.member << "->tick_sample();\n";
         });
     os << "  }\n\n";
     os << "  inline void transfer_inst_" << idx << "() {\n";
-    os << "    " << ii.member << "->transfer();\n";
+    os << "    " << ii.member << "->tick_commit();\n";
     os << "  }\n\n";
   };
 
@@ -4280,7 +4280,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     }
   }
 
-  os << "  void tick() {\n";
+  os << "  void tick_sample() {\n";
   if (!instInfos.empty()) {
     if (parallelInstances) {
       os << "    // Sub-modules: independent next-state sampling, forked.\n";
@@ -4553,7 +4553,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   }
   os << "  }\n\n";
 
-  os << "  void transfer() {\n";
+  os << "  void tick_commit() {\n";
   if (fastEdge)
     os << "    _pyc_seq_armed = false;\n";
   if (!instInfos.empty()) {
@@ -4765,10 +4765,10 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   }
 	  os << "  }\n\n";
 
-	  // Per-cycle surface: eval() (comb), tick() (sequential compute), transfer()
+	  // Per-cycle surface: eval() (comb), tick_sample() (sequential compute), tick_commit()
 	  // (commit/publish). The comb/tick/commit/transfer/step forwarder aliases
 	  // (Decision 0027/0001) were removed: the tb trait falls back to eval(),
-	  // nothing called commit()/step(), and tick()/transfer() are the real
+	  // nothing called commit()/step(), and tick_sample()/tick_commit() are the real
 	  // implementations driven by tb and by parent modules in the hierarchy.
 
 	  os << "};\n\n";
