@@ -303,6 +303,11 @@ static std::optional<LogicalResult> emitScalarOpAssign(Operation &op, raw_ostrea
     unsigned ow = outTy.getWidth();
     if (ow == iw)
       os << "assign " << nt.get(s.getResult()) << " = " << nt.get(s.getIn()) << ";\n";
+    else if (iw == 1)
+      // 1-bit nets are scalar wires, so sig[0] is illegal; replicate the
+      // scalar directly.
+      os << "assign " << nt.get(s.getResult()) << " = {{" << (ow - iw) << "{" << nt.get(s.getIn())
+         << "}}, " << nt.get(s.getIn()) << "};\n";
     else
       os << "assign " << nt.get(s.getResult()) << " = {{" << (ow - iw) << "{" << nt.get(s.getIn()) << "["
          << (iw - 1) << "]}}, " << nt.get(s.getIn()) << "};\n";

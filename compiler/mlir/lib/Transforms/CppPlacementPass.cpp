@@ -670,10 +670,13 @@ runCppMemberPlacement(func::FuncOp f, unsigned combChunkNodes,
     }
   });
 
-  // Phase D: a top-level wire/alias that only mirrors another top-level value
-  // shares that value's member instead of copying it on every comb pass.
+  // Phase D: mirror wires/aliases share the source member instead of copying
+  // it, except trace-selected fields, which keep a dedicated member.
   f.walk([&](Operation *op) {
     if (!isa<pyc::WireOp, pyc::AliasOp>(op) || op->getParentOfType<pyc::CombOp>())
+      return;
+    if (auto name = op->getAttrOfType<StringAttr>("pyc.name");
+        name && traceSelectedFields.contains(name.getValue()))
       return;
     Value v = op->getResult(0);
     Value src = aliasSource(v);
