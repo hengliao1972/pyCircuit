@@ -13,7 +13,12 @@ import pytest
 
 from pycircuit import Circuit
 from pycircuit.design import Design, DesignError
-from pycircuit.ext import ext_module_mlir, instance, parse_manifest
+from pycircuit.ext import (
+    discover_verilog_sources,
+    ext_module_mlir,
+    instance,
+    parse_manifest,
+)
 
 _MANIFEST = (
     Path(__file__).resolve().parents[1] / "designs/examples/ext_dct8/ext/ext_dct8.toml"
@@ -38,8 +43,22 @@ def test_parse_example_manifest() -> None:
     decl = parse_manifest(_MANIFEST)
     assert decl.name == "ext_dct8"
     assert decl.verilog_top == "dct8"  # [backends.verilog].top
+    assert decl.verilog_files == ("dct8.v",)
     assert [(p.name, p.width) for p in decl.inputs] == [("in", 64), ("valid", 1)]
     assert [(p.name, p.width) for p in decl.outputs] == [("out", 64)]
+
+
+def test_discover_verilog_sources() -> None:
+    sources, dirs = discover_verilog_sources([_MANIFEST.parent])
+    assert [p.name for p in sources] == ["dct8.v"]
+    assert [p.resolve() for p in dirs] == [_MANIFEST.parent.resolve()]
+
+
+def test_discover_verilog_sources_skips_manifests_without_files(tmp_path: Path) -> None:
+    _write(tmp_path, _simple())
+    (tmp_path / "m.v").write_text("module m; endmodule\n")
+    sources, dirs = discover_verilog_sources([tmp_path])
+    assert sources == [] and dirs == []
 
 
 def test_parse_minimal_defaults_verilog_top(tmp_path: Path) -> None:

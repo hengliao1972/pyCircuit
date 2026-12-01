@@ -2598,10 +2598,14 @@ def _cmd_build(args: argparse.Namespace) -> int:
 
     if eda_flow != "none":
         from .eda import EdaError, run_eda_flow
+        from .ext import discover_verilog_sources
 
         generated_verilog = sorted(
             path for path in device_v_root.rglob("*.v") if path.is_file()
         )
+        # External-module user Verilog (pycircuit.ext) joins the generated sources.
+        ext_verilog, _ = discover_verilog_sources([src.parent])
+        generated_verilog.extend(ext_verilog)
         try:
             eda_result = run_eda_flow(
                 eda_flow,
@@ -2745,6 +2749,8 @@ def _cmd_build(args: argparse.Namespace) -> int:
         assert tb_name is not None and tb_sv_out is not None
         if not tb_sv_out.is_file():
             raise SystemExit(f"build(verilator): missing generated TB SV source: {tb_sv_out}")
+        from .ext import discover_verilog_sources
+
         prim_file: Path | None = None
         verilog_module_sources: list[str] = []
         for p in sorted(device_v_root.rglob("*.v")):
@@ -2757,13 +2763,16 @@ def _cmd_build(args: argparse.Namespace) -> int:
             verilog_module_sources.append(str(p))
         if not verilog_module_sources:
             raise SystemExit("build(verilator): no generated Verilog sources found")
+        # External-module user Verilog (pycircuit.ext) joins the generated sources.
+        ext_verilog, ext_verilog_dirs = discover_verilog_sources([src.parent])
+        verilog_module_sources.extend(str(p) for p in ext_verilog)
         verilog_sources = ([str(prim_file)] if prim_file is not None else []) + verilog_module_sources
         verilog_manifest = {
             "version": 1,
             "top": tb_name,
             "tb_sv": str(tb_sv_out),
             "sources": verilog_sources,
-            "include_dirs": [str(device_v_root)],
+            "include_dirs": [str(device_v_root), *[str(d) for d in ext_verilog_dirs]],
         }
         sim_manifest = out_dir / "verilator_manifest.json"
         _save_json(sim_manifest, verilog_manifest)

@@ -33,6 +33,7 @@ class ExtModuleDecl:
     verilog_top: str
     cpp_files: tuple[str, ...] = ()
     cpp_header: str = ""
+    verilog_files: tuple[str, ...] = ()
 
 
 def parse_manifest(path: str | Path) -> ExtModuleDecl:
@@ -71,8 +72,10 @@ def parse_manifest(path: str | Path) -> ExtModuleDecl:
     header = str(cpp.get("header") or "")
     if header and Path(header).name != f"{name}.hpp":
         raise DesignError(f"{p}: [backends.cpp].header must be {name}.hpp (the C++ include name is fixed)")
-    top = str((backends.get("verilog") or {}).get("top") or "").strip() or name
-    return ExtModuleDecl(name, tuple(ins), tuple(outs), top, files, header)
+    verilog = backends.get("verilog") or {}
+    vfiles = tuple(map(str, verilog.get("files") or ()))
+    top = str(verilog.get("top") or "").strip() or name
+    return ExtModuleDecl(name, tuple(ins), tuple(outs), top, files, header, vfiles)
 
 
 def _mlir_str(s: str) -> str:
@@ -144,5 +147,29 @@ def discover_cpp_sources(roots: Iterable[str | Path]) -> tuple[list[Path], list[
             if decl.cpp_header:
                 d = (manifest.parent / decl.cpp_header).resolve().parent
                 if d.is_dir() and d not in include_dirs:
+                    include_dirs.append(d)
+    return sources, include_dirs
+
+
+def discover_verilog_sources(roots: Iterable[str | Path]) -> tuple[list[Path], list[Path]]:
+    """Collect [backends.verilog] sources and their dirs of ext manifests under roots."""
+    sources: list[Path] = []
+    include_dirs: list[Path] = []
+    for root in (Path(r) for r in roots):
+        if not root.is_dir():
+            continue
+        for manifest in sorted(root.rglob("*.toml")):
+            try:
+                decl = parse_manifest(manifest)
+            except Exception:  # noqa: BLE001 - non-ext/unparsable TOML files are skipped
+                continue
+            for rel in decl.verilog_files:
+                p = (manifest.parent / rel).resolve()
+                if not p.is_file():
+                    continue
+                if p not in sources:
+                    sources.append(p)
+                d = p.parent
+                if d not in include_dirs:
                     include_dirs.append(d)
     return sources, include_dirs

@@ -18,6 +18,7 @@ dir = "out"
 width = 64
 [backends.verilog]
 top = "dct8"        # Verilog module 名，缺省 = name
+files = ["dct8.v"]  # 用户 .v，构建时并入 verilator_manifest 的 sources
 [backends.cpp]      # type = "source"：files 自动进链接，header 目录进 include 路径
 files = ["dct8.cpp"]
 header = "ext_dct8.hpp"
@@ -59,8 +60,9 @@ struct ext_dct8 {                 // 类名 = [module].name
 ## 双后端与运行
 
 - **C++**：`[backends.cpp].files` 由 `pycircuit build` 发现后写入 `ext_sources` 并进链接。
-- **Verilog**：实例化名 = `verilog_top`；用户 `.v` 不会自动进 `verilator_manifest.json`
-  sources（follow-up），需手动补；ext 不内联/flatten，深度/时钟域检查在边界停止。
+- **Verilog**：实例化名 = `verilog_top`；清单 `[backends.verilog].files` 列出的用户 `.v`
+  由 `pycircuit build` 自动并入 `verilator_manifest.json` 的 sources，所在目录进 include path；
+  ext 不内联/flatten，深度/时钟域检查在边界停止。
 
 前端：`from pycircuit import ext as extmod`，
 `y = extmod.instance(m, "ext/ext_dct8.toml", name="u_dct", in_=x, valid=1)`；端口按名绑定
