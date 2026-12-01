@@ -6,6 +6,7 @@
 #include "mlir/IR/BuiltinAttributes.h"
 #include "mlir/IR/SymbolTable.h"
 #include "llvm/ADT/BitVector.h"
+#include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
@@ -483,23 +484,37 @@ const FuncCombSummary *CombDepGraphCache::getFuncSummary(func::FuncOp func) {
 
 namespace {
 
-static FailureOr<llvm::BitVector> traceCombBlockArguments(
+// Comb-body value dependencies: the comb operands it reads, plus outer values
+// it captures implicitly (not threaded through a block argument).
+struct CombValueDeps {
+  llvm::BitVector arguments;
+  llvm::SmallVector<Value, 4> external;
+};
+
+static FailureOr<CombValueDeps> traceCombBlockArguments(
     Value value, pyc::CombOp comb,
-    llvm::DenseMap<Value, llvm::BitVector> &memo,
+    llvm::DenseMap<Value, CombValueDeps> &memo,
     llvm::DenseSet<Value> &visiting, ModuleOp module,
     CombDepGraphCache &cache) {
   const unsigned numInputs = static_cast<unsigned>(comb.getNumOperands());
   if (auto it = memo.find(value); it != memo.end())
     return it->second;
 
-  llvm::BitVector deps(numInputs, false);
+  CombValueDeps deps{llvm::BitVector(numInputs, false), {}};
   if (!value || !visiting.insert(value).second)
     return deps;
+
+  auto noteExternal = [&](Value v) {
+    if (!llvm::is_contained(deps.external, v))
+      deps.external.push_back(v);
+  };
 
   if (auto argument = dyn_cast<BlockArgument>(value)) {
     if (argument.getOwner() == &comb.getBody().front() &&
         argument.getArgNumber() < numInputs)
-      deps.set(static_cast<unsigned>(argument.getArgNumber()));
+      deps.arguments.set(static_cast<unsigned>(argument.getArgNumber()));
+    else
+      noteExternal(value);
   } else if (Operation *def = value.getDefiningOp()) {
     if (def->getBlock() == &comb.getBody().front()) {
       auto result = dyn_cast<OpResult>(value);
@@ -537,8 +552,12 @@ static FailureOr<llvm::BitVector> traceCombBlockArguments(
           visiting.erase(value);
           return failure();
         }
-        deps |= *operandDeps;
+        deps.arguments |= operandDeps->arguments;
+        for (Value external : operandDeps->external)
+          noteExternal(external);
       }
+    } else if (def->getParentRegion() != &comb.getBody()) {
+      noteExternal(value);
     }
   }
 
@@ -631,7 +650,9 @@ LogicalResult FunctionCombDepGraph::construct(CombDepGraphCache &cache) {
           comb.emitOpError("invalid yield while building CombDepGraph");
           return failure();
         }
-        llvm::DenseMap<Value, llvm::BitVector> memo;
+        // An implicit capture is a real dependency of the results that read
+        // it; without an edge the wake graph leaves downstream combs stale.
+        llvm::DenseMap<Value, CombValueDeps> memo;
         llvm::DenseSet<Value> visiting;
         for (auto [resultIndex, yielded] :
              llvm::enumerate(yield.getValues())) {
@@ -639,13 +660,16 @@ LogicalResult FunctionCombDepGraph::construct(CombDepGraphCache &cache) {
               yielded, comb, memo, visiting, module, cache);
           if (failed(dependencies))
             return failure();
-          for (unsigned inputIndex = 0; inputIndex < dependencies->size();
-               ++inputIndex) {
-            if (!dependencies->test(inputIndex))
+          Value result = comb.getResult(resultIndex);
+          for (unsigned inputIndex = 0;
+               inputIndex < dependencies->arguments.size(); ++inputIndex) {
+            if (!dependencies->arguments.test(inputIndex))
               continue;
-            addEdge(comb.getInputs()[inputIndex], comb.getResult(resultIndex),
+            addEdge(comb.getInputs()[inputIndex], result,
                     CombDepEdgeKind::CombBoundary, &op, inputIndex);
           }
+          for (Value external : dependencies->external)
+            addEdge(external, result, CombDepEdgeKind::CombBoundary, &op, 0);
         }
         continue;
       }
