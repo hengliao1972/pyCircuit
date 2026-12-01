@@ -1067,7 +1067,8 @@ static std::optional<std::string> findPrimitivesDir(const char *argv0) {
       for (unsigned i = 0; i < 6 && !cur.empty(); ++i) {
         if (auto d = tryRoot(cur))
           return d;
-        cur = llvm::sys::path::parent_path(cur);
+        llvm::SmallString<256> next = llvm::sys::path::parent_path(cur);
+        cur = next;
       }
     }
   }
