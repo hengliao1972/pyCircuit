@@ -3,8 +3,10 @@
 
 #include "pyc/Dialect/PYC/PYCOps.h"
 
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Pass/Pass.h"
+#include "llvm/ADT/STLExtras.h"
 #include "llvm/ADT/SmallVector.h"
 
 using namespace mlir;
@@ -19,6 +21,13 @@ static bool allResultsUnused(OpT op) {
       return false;
   }
   return true;
+}
+
+static bool isConstantFalse(Value value) {
+  auto constant = value.getDefiningOp<arith::ConstantOp>();
+  auto bits = constant ? dyn_cast<IntegerAttr>(constant.getValue())
+                       : IntegerAttr();
+  return bits && bits.getValue().isZero();
 }
 
 static bool shouldKeep(Operation *op) {
@@ -69,12 +78,15 @@ void runEliminateDeadState(func::FuncOp function) {
         return;
       }
       if (auto mem = dyn_cast<pyc::ByteMemOp>(op)) {
-        if (mem.getRdata().use_empty())
+        // Writes keep state that probes may observe, so an unused read is not
+        // proof of deadness; drop the memory only if it is never written.
+        if (isConstantFalse(mem.getWvalid()))
           toErase.push_back(op);
         return;
       }
       if (auto mem = dyn_cast<pyc::SyncMemNMOp>(op)) {
-        if (llvm::all_of(mem.getRdatas(), [](Value v) { return v.use_empty(); }))
+        // Same as ByteMemOp: drop only when no write port can ever assert.
+        if (llvm::all_of(mem.getWvalids(), isConstantFalse))
           toErase.push_back(op);
         return;
       }

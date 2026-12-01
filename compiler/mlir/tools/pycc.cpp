@@ -2419,7 +2419,7 @@ int main(int argc, char **argv) {
   pm.addPass(createCSEPass());
   pm.addPass(createSCCPPass());
   addRemoveDeadValuesPassIfSupported(pm);
-  pm.addNestedPass<func::FuncOp>(pyc::createEliminateDeadInstancesPass());
+  pm.addPass(pyc::createEliminateDeadInstancesPass());
   pm.addPass(createSymbolDCEPass());
 
   pm.addNestedPass<func::FuncOp>(pyc::createLowerSCFToPYCStaticPass());
@@ -2454,7 +2454,7 @@ int main(int argc, char **argv) {
   pm.addPass(std::make_unique<CanonicalizeWorklistPass>());
   pm.addPass(createCSEPass());
   addRemoveDeadValuesPassIfSupported(pm);
-  pm.addNestedPass<func::FuncOp>(pyc::createEliminateDeadInstancesPass());
+  pm.addPass(pyc::createEliminateDeadInstancesPass());
   pm.addPass(createSymbolDCEPass());
   // Fusion moves combinational ops into pyc.comb regions. The canonical graph
   // still sees those dependencies, so one check after fusion is sufficient.
