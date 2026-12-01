@@ -1122,8 +1122,7 @@ static LogicalResult emitCombMethod(pyc::CombOp comb,
   }
 
   CppEmitterPlacementState placement;
-  unsigned combChunkNodes = std::max(1u, opts.combChunkNodes);
-  if (combOps.size() > combChunkNodes) {
+  if (opts.combChunkNodes > 0 && combOps.size() > opts.combChunkNodes) {
     // Placement is always-on: part ownership comes from pyc.cpp.method attrs.
     std::vector<std::pair<std::string, llvm::SmallVector<Operation *>>> parts;
     for (Operation *op : combOps) {
@@ -4070,7 +4069,8 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       }
       stageOps[stage].push_back(op);
     }
-    unsigned stageChunkNodes = std::max(1u, opts.evalTopoChunkNodes);
+    unsigned stageChunkNodes =
+        opts.evalTopoChunkNodes ? opts.evalTopoChunkNodes : ~0u;
     for (unsigned stage = 0; stage < parallelStageCount; ++stage) {
       auto &ops = stageOps[stage];
       for (unsigned begin = 0, part = 0; begin < ops.size();
@@ -4093,7 +4093,8 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       }
     }
   } else if (hasFullTopo && !fullOrdered.empty()) {
-    unsigned evalTopoChunkNodes = std::max(1u, opts.evalTopoChunkNodes);
+    unsigned evalTopoChunkNodes =
+        opts.evalTopoChunkNodes ? opts.evalTopoChunkNodes : ~0u;
     if (fullOrdered.size() > evalTopoChunkNodes) {
       topoEvalMethods.reserve((fullOrdered.size() + evalTopoChunkNodes - 1) / evalTopoChunkNodes);
       for (unsigned begin = 0, chunkIdx = 0; begin < fullOrdered.size(); begin += evalTopoChunkNodes, ++chunkIdx) {
