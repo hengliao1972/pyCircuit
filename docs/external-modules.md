@@ -34,7 +34,7 @@ pyc.ext_module @ext_dct8 {function_type = (i64, i1) -> (i64), verilog_top = "dct
 verifier（PYCOps.cpp）：arg_names/result_names 必须与 function_type 的 arity 一致；
 pyc.instance 的 callee 可指向 func.func 或 pyc.ext_module，操作数/结果类型必须与该签名逐项相同。
 
-## C++ 组件契约（3 动词）
+## C++ 组件契约（与生成模块相同的 3 动词）
 
 ```cpp
 struct ext_dct8 {                 // 类名 = [module].name
@@ -42,8 +42,8 @@ struct ext_dct8 {                 // 类名 = [module].name
   pyc::cpp::Wire<1> valid;
   pyc::cpp::Wire<64> out;
   void eval();                    // 组合读；父模块输入指纹未变时跳过
-  void tick_compute() {}          // 无状态模块给空体
-  void tick_commit() {}
+  void tick_sample() {}           // 每步采样；无状态模块给空体
+  void tick_commit() {}           // 每步提交；无状态模块给空体
 };
 ```
 
@@ -53,7 +53,7 @@ struct ext_dct8 {                 // 类名 = [module].name
 使用会被 dead-instance 消除（与普通子模块同构）；需要保留其副作用时给 instance 加
 `pyc.debug_keep = true`。ext 一律按有状态处理：每次 `tick_commit` 后父模块强制失效输入
 指纹缓存，下一拍必重调 `eval()`。时钟模块的 `dir="clock"`/`dir="reset"` 端口每拍绑定，
-运行时每周期 posedge 与 negedge 各调一次 `tick_compute()`/`tick_commit()`，必须自己
+运行时每周期 posedge 与 negedge 各调一次 `tick_sample()`/`tick_commit()`，必须自己
 记录上次 clk、只在 0→1 沿推进（`rst` 按同步复位处理）。
 
 ## 双后端与运行

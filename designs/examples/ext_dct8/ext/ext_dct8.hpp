@@ -13,6 +13,6 @@ struct ext_dct8 {
 
   void eval() { out = pyc::cpp::Wire<64>(dct8_apply(in.value())); }
 
-  void tick_compute() {}  // stateless module: empty sequential bodies
+  void tick_sample() {}  // stateless module: empty sequential bodies
   void tick_commit() {}
 };
