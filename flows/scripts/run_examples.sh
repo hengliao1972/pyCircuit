@@ -142,7 +142,7 @@ PY
 done < <(python3 "${DISCOVER}" --root "${EX_DIR}" --tier all --format tsv)
 
 # Project build flow smoke checks (multi-.pyc + parallel pycc + CMake/Ninja).
-for bex in counter huge_hierarchy_stress boundary_value_ports bundle_probe_expand trace_dsl_smoke; do
+for bex in counter ext_dct8 huge_hierarchy_stress boundary_value_ports bundle_probe_expand trace_dsl_smoke; do
   ex="${EX_DIR}/${bex}/tb_${bex}.py"
   [[ -f "${ex}" ]] || continue
   count=$((count+1))
