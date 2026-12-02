@@ -317,6 +317,7 @@ run_case_nonexample() {
 run_case_nonexample issq "${PYC_ROOT_DIR}/designs/IssueQueue/tb_issq.py"
 run_case_nonexample regfile "${PYC_ROOT_DIR}/designs/RegisterFile/tb_regfile.py"
 run_case_nonexample bypass_unit "${PYC_ROOT_DIR}/designs/BypassUnit/tb_bypass_unit.py"
+run_case_nonexample ext_dct8 "${PYC_ROOT_DIR}/designs/examples/ext_dct8/tb_ext_dct8.py"
 
 if [[ -n "${resume_from_case}" && "${resume_seen}" -eq 0 ]]; then
   pyc_die "resume case not found: ${resume_from_case}"

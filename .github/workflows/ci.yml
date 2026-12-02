@@ -267,7 +267,8 @@ jobs:
           PYCC="$PYC_TOOLCHAIN_ROOT/bin/pycc" \
             bash compiler/mlir/test/state_loop_smoke.sh
           python -m pytest -q tests/test_trace_codegen_plan.py \
-            tests/v5/test_delay_line_combine.py
+            tests/v5/test_delay_line_combine.py \
+            tests/test_ext_module.py
           python -m pytest -q tests/vec/test_vec_ops.py \
             -k 'slt_vv or slt_vs or slt_sv'
           PYCC="$PYC_TOOLCHAIN_ROOT/bin/pycc" \
