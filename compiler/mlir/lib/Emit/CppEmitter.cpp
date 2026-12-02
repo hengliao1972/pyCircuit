@@ -417,21 +417,18 @@ static FailureOr<EmissionSchedule> readEmissionSchedule(func::FuncOp func) {
   return schedule;
 }
 
+static std::string portNameFromAttrs(std::optional<ArrayAttr> names, unsigned idx,
+                                     llvm::StringRef fallback) {
+  if (names && *names && idx < names->size())
+    if (auto s = dyn_cast<StringAttr>((*names)[idx]))
+      return sanitizeId(s.getValue());
+  return std::string(fallback) + std::to_string(idx);
+}
+
 static std::string getPortName(func::FuncOp f, unsigned idx, bool isResult) {
-  if (!isResult) {
-    if (auto names = f->getAttrOfType<ArrayAttr>("arg_names")) {
-      if (idx < names.size())
-        if (auto s = dyn_cast<StringAttr>(names[idx]))
-          return sanitizeId(s.getValue());
-    }
-    return "arg" + std::to_string(idx);
-  }
-  if (auto names = f->getAttrOfType<ArrayAttr>("result_names")) {
-    if (idx < names.size())
-      if (auto s = dyn_cast<StringAttr>(names[idx]))
-        return sanitizeId(s.getValue());
-  }
-  return "out" + std::to_string(idx);
+  return isResult
+             ? portNameFromAttrs(f->getAttrOfType<ArrayAttr>("result_names"), idx, "out")
+             : portNameFromAttrs(f->getAttrOfType<ArrayAttr>("arg_names"), idx, "arg");
 }
 
 static std::string getPortCanonicalFieldPath(func::FuncOp f, unsigned idx, bool isResult) {
@@ -456,43 +453,43 @@ struct ProbeAliasEntry {
   std::string sourcePath;
 };
 
-static void computeUniquePortNames(func::FuncOp f, std::vector<std::string> &inNames, std::vector<std::string> &outNames) {
+template <typename NameAt>
+static void computeUniqueNames(unsigned numInputs, unsigned numResults, NameAt nameAt,
+                               std::vector<std::string> &inNames,
+                               std::vector<std::string> &outNames) {
   NameTable nt;
   inNames.clear();
   outNames.clear();
-  auto fTy = f.getFunctionType();
-  unsigned numInputs = fTy.getNumInputs();
-  unsigned numResults = fTy.getNumResults();
   inNames.reserve(numInputs);
   outNames.reserve(numResults);
-  for (unsigned i = 0; i < numInputs; ++i) {
-    inNames.push_back(nt.unique(getPortName(f, static_cast<unsigned>(i), /*isResult=*/false)));
-  }
-  for (unsigned i = 0; i < numResults; ++i) {
-    outNames.push_back(nt.unique(getPortName(f, i, /*isResult=*/true)));
-  }
+  for (unsigned i = 0; i < numInputs; ++i)
+    inNames.push_back(nt.unique(nameAt(i, /*isResult=*/false)));
+  for (unsigned i = 0; i < numResults; ++i)
+    outNames.push_back(nt.unique(nameAt(i, /*isResult=*/true)));
 }
 
-// External-module ports carry their names in the ext symbol (the callee has no
-// body), so reuse the same uniquing as generated modules.
+static void computeUniquePortNames(func::FuncOp f, std::vector<std::string> &inNames, std::vector<std::string> &outNames) {
+  auto fTy = f.getFunctionType();
+  computeUniqueNames(
+      fTy.getNumInputs(), fTy.getNumResults(),
+      [&](unsigned i, bool isResult) { return getPortName(f, i, isResult); },
+      inNames, outNames);
+}
+
+// External-module ports carry their names in the ext symbol (the callee has no body).
 static void computeUniqueExtPortNames(pyc::ExtModuleOp ext,
                                       std::vector<std::string> &inNames,
                                       std::vector<std::string> &outNames) {
-  NameTable nt;
-  inNames.clear();
-  outNames.clear();
   auto ft = ext.getFunctionType();
-  auto nameAt = [&](std::optional<ArrayAttr> names, unsigned i,
-                    llvm::StringRef fallback) {
-    if (names && i < names->size())
-      if (auto s = dyn_cast<StringAttr>((*names)[i]))
-        return sanitizeId(s.getValue());
-    return std::string(fallback) + std::to_string(i);
-  };
-  for (unsigned i = 0; i < ft.getNumInputs(); ++i)
-    inNames.push_back(nt.unique(nameAt(ext.getArgNames(), i, "arg")));
-  for (unsigned i = 0; i < ft.getNumResults(); ++i)
-    outNames.push_back(nt.unique(nameAt(ext.getResultNames(), i, "out")));
+  auto argNames = ext.getArgNames();
+  auto resultNames = ext.getResultNames();
+  computeUniqueNames(
+      ft.getNumInputs(), ft.getNumResults(),
+      [&](unsigned i, bool isResult) {
+        return isResult ? portNameFromAttrs(resultNames, i, "out")
+                        : portNameFromAttrs(argNames, i, "arg");
+      },
+      inNames, outNames);
 }
 
 enum class SeqStateKind : std::uint8_t {

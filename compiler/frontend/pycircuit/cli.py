@@ -2598,13 +2598,13 @@ def _cmd_build(args: argparse.Namespace) -> int:
 
     if eda_flow != "none":
         from .eda import EdaError, run_eda_flow
-        from .ext import discover_verilog_sources
+        from .ext import discover_ext_sources
 
         generated_verilog = sorted(
             path for path in device_v_root.rglob("*.v") if path.is_file()
         )
         # External-module user Verilog (pycircuit.ext) joins the generated sources.
-        ext_verilog, _ = discover_verilog_sources([src.parent])
+        _, _, ext_verilog, _ = discover_ext_sources([src.parent])
         generated_verilog.extend(ext_verilog)
         try:
             eda_result = run_eda_flow(
@@ -2671,9 +2671,9 @@ def _cmd_build(args: argparse.Namespace) -> int:
         }
         # External-module user sources (pycircuit.ext): link [backends.cpp] files
         # and add the user header directories to the include path.
-        from .ext import discover_cpp_sources
+        from .ext import discover_ext_sources
 
-        ext_sources, ext_header_dirs = discover_cpp_sources([src.parent])
+        ext_sources, ext_header_dirs, _, _ = discover_ext_sources([src.parent])
         if ext_sources:
             build_manifest["ext_sources"] = [str(p) for p in ext_sources]
         for d in ext_header_dirs:
@@ -2749,7 +2749,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
         assert tb_name is not None and tb_sv_out is not None
         if not tb_sv_out.is_file():
             raise SystemExit(f"build(verilator): missing generated TB SV source: {tb_sv_out}")
-        from .ext import discover_verilog_sources
+        from .ext import discover_ext_sources
 
         prim_file: Path | None = None
         verilog_module_sources: list[str] = []
@@ -2764,7 +2764,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
         if not verilog_module_sources:
             raise SystemExit("build(verilator): no generated Verilog sources found")
         # External-module user Verilog (pycircuit.ext) joins the generated sources.
-        ext_verilog, ext_verilog_dirs = discover_verilog_sources([src.parent])
+        _, _, ext_verilog, ext_verilog_dirs = discover_ext_sources([src.parent])
         verilog_module_sources.extend(str(p) for p in ext_verilog)
         verilog_sources = ([str(prim_file)] if prim_file is not None else []) + verilog_module_sources
         verilog_manifest = {

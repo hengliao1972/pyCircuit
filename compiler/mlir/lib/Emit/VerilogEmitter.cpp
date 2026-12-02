@@ -135,26 +135,18 @@ struct NameTable {
   }
 };
 
+static std::string portNameFromAttrs(std::optional<ArrayAttr> names, unsigned idx,
+                                     llvm::StringRef fallback) {
+  if (names && *names && idx < names->size())
+    if (auto s = dyn_cast<StringAttr>((*names)[idx]))
+      return sanitizeId(s.getValue());
+  return std::string(fallback) + std::to_string(idx);
+}
+
 static std::string getPortName(func::FuncOp f, unsigned idx, bool isResult) {
-  std::string raw;
-  if (!isResult) {
-    if (auto names = f->getAttrOfType<ArrayAttr>("arg_names")) {
-      if (idx < names.size())
-        if (auto s = dyn_cast<StringAttr>(names[idx]))
-          raw = s.getValue().str();
-    }
-    if (raw.empty())
-      raw = "arg" + std::to_string(idx);
-    return sanitizeId(raw);
-  }
-  if (auto names = f->getAttrOfType<ArrayAttr>("result_names")) {
-    if (idx < names.size())
-      if (auto s = dyn_cast<StringAttr>(names[idx]))
-        raw = s.getValue().str();
-  }
-  if (raw.empty())
-    raw = "out" + std::to_string(idx);
-  return sanitizeId(raw);
+  return isResult
+             ? portNameFromAttrs(f->getAttrOfType<ArrayAttr>("result_names"), idx, "out")
+             : portNameFromAttrs(f->getAttrOfType<ArrayAttr>("arg_names"), idx, "arg");
 }
 
 static void computeUniquePortNames(func::FuncOp f, std::vector<std::string> &inNames, std::vector<std::string> &outNames) {
@@ -175,8 +167,7 @@ static void computeUniquePortNames(func::FuncOp f, std::vector<std::string> &inN
   }
 }
 
-// External-module ports carry their names in the ext symbol (the callee has no
-// body), so reuse the same uniquing as generated modules.
+// External-module ports carry their names in the ext symbol (the callee has no body).
 static void computeUniqueExtPortNames(pyc::ExtModuleOp ext,
                                       std::vector<std::string> &inNames,
                                       std::vector<std::string> &outNames) {
@@ -184,17 +175,12 @@ static void computeUniqueExtPortNames(pyc::ExtModuleOp ext,
   inNames.clear();
   outNames.clear();
   auto ft = ext.getFunctionType();
-  auto nameAt = [&](std::optional<ArrayAttr> names, unsigned i,
-                    llvm::StringRef fallback) {
-    if (names && i < names->size())
-      if (auto s = dyn_cast<StringAttr>((*names)[i]))
-        return sanitizeId(s.getValue());
-    return std::string(fallback) + std::to_string(i);
-  };
+  auto argNames = ext.getArgNames();
+  auto resultNames = ext.getResultNames();
   for (unsigned i = 0; i < ft.getNumInputs(); ++i)
-    inNames.push_back(nt.unique(nameAt(ext.getArgNames(), i, "arg")));
+    inNames.push_back(nt.unique(portNameFromAttrs(argNames, i, "arg")));
   for (unsigned i = 0; i < ft.getNumResults(); ++i)
-    outNames.push_back(nt.unique(nameAt(ext.getResultNames(), i, "out")));
+    outNames.push_back(nt.unique(portNameFromAttrs(resultNames, i, "out")));
 }
 
 // Emit a single combinational assignment for the common scalar/elementwise op

@@ -128,10 +128,14 @@ def instance(circuit: Any, manifest: str | Path, *, name: str, **ports: Any) -> 
     return outs[0] if len(outs) == 1 else outs
 
 
-def discover_cpp_sources(roots: Iterable[str | Path]) -> tuple[list[Path], list[Path]]:
-    """Collect [backends.cpp] sources and header dirs of ext manifests under roots."""
-    sources: list[Path] = []
-    include_dirs: list[Path] = []
+def discover_ext_sources(
+    roots: Iterable[str | Path],
+) -> tuple[list[Path], list[Path], list[Path], list[Path]]:
+    """Collect ext manifest sources: (cpp, cpp dirs, verilog, verilog dirs)."""
+    cpp_sources: list[Path] = []
+    cpp_dirs: list[Path] = []
+    verilog_sources: list[Path] = []
+    verilog_dirs: list[Path] = []
     for root in (Path(r) for r in roots):
         if not root.is_dir():
             continue
@@ -142,34 +146,18 @@ def discover_cpp_sources(roots: Iterable[str | Path]) -> tuple[list[Path], list[
                 continue
             for rel in decl.cpp_files:
                 p = (manifest.parent / rel).resolve()
-                if p.is_file() and p not in sources:
-                    sources.append(p)
+                if p.is_file() and p not in cpp_sources:
+                    cpp_sources.append(p)
             if decl.cpp_header:
                 d = (manifest.parent / decl.cpp_header).resolve().parent
-                if d.is_dir() and d not in include_dirs:
-                    include_dirs.append(d)
-    return sources, include_dirs
-
-
-def discover_verilog_sources(roots: Iterable[str | Path]) -> tuple[list[Path], list[Path]]:
-    """Collect [backends.verilog] sources and their dirs of ext manifests under roots."""
-    sources: list[Path] = []
-    include_dirs: list[Path] = []
-    for root in (Path(r) for r in roots):
-        if not root.is_dir():
-            continue
-        for manifest in sorted(root.rglob("*.toml")):
-            try:
-                decl = parse_manifest(manifest)
-            except Exception:  # noqa: BLE001 - non-ext/unparsable TOML files are skipped
-                continue
+                if d.is_dir() and d not in cpp_dirs:
+                    cpp_dirs.append(d)
             for rel in decl.verilog_files:
                 p = (manifest.parent / rel).resolve()
                 if not p.is_file():
                     continue
-                if p not in sources:
-                    sources.append(p)
-                d = p.parent
-                if d not in include_dirs:
-                    include_dirs.append(d)
-    return sources, include_dirs
+                if p not in verilog_sources:
+                    verilog_sources.append(p)
+                if p.parent not in verilog_dirs:
+                    verilog_dirs.append(p.parent)
+    return cpp_sources, cpp_dirs, verilog_sources, verilog_dirs
