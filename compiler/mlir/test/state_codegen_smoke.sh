@@ -86,5 +86,7 @@ python3 "${TEST}/check_state_delay_tap_models.py" \
   --pycc "${PYCC}" --cxx "${CXX:-c++}"
 python3 "${TEST}/check_state_retime_models.py" \
   --pycc "${PYCC}" --cxx "${CXX:-c++}"
+python3 "${TEST}/check_eval_gate_models.py" \
+  --pycc "${PYCC}" --cxx "${CXX:-c++}"
 
 echo "state_codegen_smoke: PASS"

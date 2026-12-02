@@ -1861,6 +1861,56 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
           "C++ emitter cannot map schedule node to a supported execution or state-source unit");
   }
 
+  // Model-level eval gate: skip the whole body when no change-driven comb is
+  // pending and every input that can reach an evaluated node is unchanged.
+  // Only instance-free modules qualify, and no evaluated primitive may read a
+  // state output directly: such a read has no comb dirty mark, so the gate
+  // could skip the only recomputation it needs. Comb results are already
+  // current whenever the dirty set is empty, so the walk stops there.
+  auto readsStateDirectly = [&](Value root) {
+    llvm::SmallVector<Value> work{root};
+    llvm::DenseSet<Value> seen;
+    while (!work.empty()) {
+      Value value = work.pop_back_val();
+      if (!seen.insert(value).second)
+        continue;
+      if (stateOutputs.contains(value))
+        return true;
+      Operation *producer = value.getDefiningOp();
+      if (!producer || isa<pyc::CombOp>(producer))
+        continue;
+      if (isa<pyc::RegOp, pyc::DelayLineOp, pyc::FifoOp, pyc::ByteMemOp,
+              pyc::SyncMemNMOp, pyc::AsyncFifoOp, pyc::CdcSyncOp>(producer))
+        return true;
+      for (Value operand : producer->getOperands())
+        work.push_back(operand);
+    }
+    return false;
+  };
+  auto readsStateDirectlyAny = [&](const auto &ops) {
+    for (auto op : ops)
+      for (Value operand : op->getOperands())
+        if (readsStateDirectly(operand))
+          return true;
+    return false;
+  };
+  // Small comb counts do not amortize the fixed gate check over the skipped
+  // per-comb dispatch, so the gate is emitted only for dispatch-heavy modules.
+  bool evalGateOn = opts.evalGate && instances.empty() && combs.size() >= 16 &&
+                    !readsStateDirectlyAny(fifos) &&
+                    !readsStateDirectlyAny(byteMems) &&
+                    !readsStateDirectlyAny(syncMemNMs) &&
+                    !readsStateDirectlyAny(asyncFifos) &&
+                    !readsStateDirectlyAny(cdcSyncs);
+  llvm::SmallVector<unsigned> evalGateArgs;
+  if (evalGateOn) {
+    ModuleOp gateModule = f->getParentOfType<ModuleOp>();
+    llvm::DenseMap<std::pair<Operation *, unsigned>, bool> gateMemo;
+    for (unsigned argIndex = 0; argIndex < f.getNumArguments(); ++argIndex)
+      if (!argumentIsClockOnly(f, argIndex, gateModule, gateMemo))
+        evalGateArgs.push_back(argIndex);
+  }
+
   // Change-driven inputs use producer activity; external boundaries are polled.
   if (!combs.empty()) {
     os << "  // Per-comb input snapshots for change-driven evaluation.\n";
@@ -1879,6 +1929,14 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     os << "  // Runtime-owned local fused-comb dirty set.\n";
     os << "  pyc::cpp::DirtyBitset<" << combs.size()
        << "> _pyc_comb_dirty{};\n";
+  }
+
+  if (evalGateOn) {
+    os << "  // Eval gate: inputs that can change evaluated results.\n";
+    for (unsigned argIndex : evalGateArgs)
+      os << "  " << cppType(f.getArgument(argIndex).getType())
+         << " _pyc_eval_gate_in_" << argIndex << "{};\n";
+    os << "  bool _pyc_eval_gate_valid = false;\n";
   }
 
   sortBySchedule(instances);
@@ -4626,7 +4684,25 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     }
   }
 
+  auto ret = dyn_cast_or_null<func::ReturnOp>(f.getBody().front().getTerminator());
+  if (!ret)
+    return f.emitError("missing return");
+  auto emitOutputPublish = [&](llvm::StringRef indent) {
+    for (auto [i, v] : llvm::enumerate(ret.getOperands()))
+      os << indent << "if (" << outNames[i] << " != " << nt.get(v) << ") "
+         << outNames[i] << " = " << nt.get(v) << ";\n";
+  };
+
   os << "  void eval() {\n";
+  if (evalGateOn) {
+    os << "    if (_pyc_eval_gate_valid && _pyc_comb_dirty.empty()";
+    for (unsigned argIndex : evalGateArgs)
+      os << "\n        && _pyc_eval_gate_in_" << argIndex << " == "
+         << nt.get(f.getArgument(argIndex));
+    os << ") {\n";
+    emitOutputPublish("      ");
+    os << "      return;\n    }\n";
+  }
   if (parallelInstances) {
     for (unsigned stage = 0; stage < parallelStageCount; ++stage) {
       for (const std::string &methodName : stageEvalMethods[stage])
@@ -4703,6 +4779,12 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     }
     os << "    if (" << outNames[i] << " != " << nt.get(v) << ") "
        << outNames[i] << " = " << nt.get(v) << ";\n";
+  }
+  if (evalGateOn) {
+    for (unsigned argIndex : evalGateArgs)
+      os << "    _pyc_eval_gate_in_" << argIndex << " = "
+         << nt.get(f.getArgument(argIndex)) << ";\n";
+    os << "    _pyc_eval_gate_valid = true;\n";
   }
 
   os << "  }\n\n";
