@@ -234,6 +234,27 @@ static std::optional<LogicalResult> emitScalarOpAssign(Operation &op, raw_ostrea
        << nt.get(m.getB()) << ");\n";
     return success();
   }
+  if (auto p = dyn_cast<pyc::PrioSelectOp>(op)) {
+    std::string expr = nt.get(p.getDefaultValue());
+    for (unsigned i = p.getVals().size(); i-- > 0;)
+      expr = "(" + nt.get(p.getConds()[i]) + " ? " + nt.get(p.getVals()[i]) +
+             " : " + expr + ")";
+    os << "assign " << nt.get(p.getResult()) << " = " << expr << ";\n";
+    return success();
+  }
+  if (auto s = dyn_cast<pyc::IndexedSelectOp>(op)) {
+    const unsigned iw = cast<IntegerType>(s.getIndex().getType()).getWidth();
+    std::string expr = nt.get(s.getDefaultValue());
+    for (unsigned i = s.getArms().size(); i-- > 0;) {
+      llvm::APInt key(iw, static_cast<std::uint64_t>(s.getLo()) + i);
+      expr = "(" + nt.get(s.getIndex()) + " == " +
+             vLiteral(IntegerAttr::get(s.getIndex().getType(), key),
+                      s.getIndex().getType()) +
+             " ? " + nt.get(s.getArms()[i]) + " : " + expr + ")";
+    }
+    os << "assign " << nt.get(s.getResult()) << " = " << expr << ";\n";
+    return success();
+  }
   if (auto s = dyn_cast<arith::SelectOp>(op)) {
     if (!s.getCondition().getType().isInteger(1))
       return {s.emitError("verilog emitter only supports arith.select with i1 condition")};
@@ -655,7 +676,9 @@ static LogicalResult emitFunc(func::FuncOp f, raw_ostream &os, const VerilogEmit
               pyc::ShlOp,
               pyc::LshrOp,
               pyc::AshrOp,
-              pyc::ConcatOp>(op)) {
+              pyc::ConcatOp,
+              pyc::PrioSelectOp,
+              pyc::IndexedSelectOp>(op)) {
         combAssignOps.push_back(&op);
         continue;
       }

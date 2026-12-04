@@ -1,0 +1,37 @@
+#!/usr/bin/env bash
+# Gates for pyc-select-fold: contiguous eq-key chains fold to
+# pyc.indexed_select, generic when-chains fold to pyc.prio_select with the
+# tail (highest priority) as the first condition operand.
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "$0")/../../.." && pwd)"
+PYC_OPT="${PYC_OPT:-${ROOT}/.pycircuit_out/toolchain/build/bin/pyc-opt}"
+PIPE='builtin.module(func.func(pyc-select-fold))'
+
+if [[ ! -x "$PYC_OPT" ]]; then
+  echo "skip: pyc-opt not built at $PYC_OPT" >&2
+  exit 0
+fi
+
+out="$ROOT/.pycircuit_out/gates/select_fold/out_select_fold.mlir"
+mkdir -p "$(dirname "$out")"
+"$PYC_OPT" --pass-pipeline="$PIPE" \
+  "$ROOT/compiler/mlir/test/select_fold.mlir" -o "$out"
+
+if grep -q "pyc.mux" "$out"; then
+  echo "fail: mux spines were not folded" >&2
+  exit 1
+fi
+if ! grep -q "pyc.indexed_select" "$out"; then
+  echo "fail: contiguous eq-key chain did not fold to indexed_select" >&2
+  exit 1
+fi
+if ! grep -qF 'pyc.prio_select %0, [%arg2, %arg1]' "$out"; then
+  echo "fail: prio_select condition order must be tail-first" >&2
+  exit 1
+fi
+if ! grep -q 'pyc.not' "$out"; then
+  echo "fail: true-arm chain did not fold with a negated condition" >&2
+  exit 1
+fi
+echo "ok: select_fold gates passed"

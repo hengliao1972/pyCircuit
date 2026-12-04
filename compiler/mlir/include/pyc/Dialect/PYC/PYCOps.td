@@ -256,6 +256,41 @@ def PYC_ConcatOp : PYC_Op<"concat", [Pure]> {
   let hasFolder = 1;
 }
 
+def PYC_PrioSelectOp : PYC_Op<"prio_select",
+    [Pure, SameVariadicOperandSize]> {
+  let summary = "Priority select: first high condition wins";
+  let description = [{
+    Selects vals[i] when conds[i] is high, scanning operands in order so the
+    lowest index with a high condition wins; selects default when every
+    condition is low. conds are i1 and conds/vals have equal length.
+  }];
+  let arguments = (ins
+    AnyInteger:$defaultValue,
+    Variadic<I1>:$conds,
+    Variadic<AnyInteger>:$vals
+  );
+  let results = (outs AnyInteger:$result);
+  let hasVerifier = 1;
+  let hasCustomAssemblyFormat = 1;
+}
+
+def PYC_IndexedSelectOp : PYC_Op<"indexed_select", [Pure]> {
+  let summary = "Select from a contiguous table of values by index";
+  let description = [{
+    Selects arms[i] when (index - lo) == i for i in [0, n) and selects
+    default otherwise. lo is the key covered by arms[0].
+  }];
+  let arguments = (ins
+    AnyInteger:$index,
+    AnyInteger:$defaultValue,
+    Variadic<AnyInteger>:$arms,
+    I64Attr:$lo
+  );
+  let results = (outs AnyInteger:$result);
+  let hasVerifier = 1;
+  let hasCustomAssemblyFormat = 1;
+}
+
 def PYC_AliasOp : PYC_Op<"alias", [SameOperandsAndResultType,
     DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Alias a value (for naming / debug)";

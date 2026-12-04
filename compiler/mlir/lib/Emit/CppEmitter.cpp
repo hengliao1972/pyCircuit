@@ -582,7 +582,8 @@ static std::string delayTapReadExpr(
 
 static LogicalResult emitCombAssign(Operation &op, llvm::raw_ostream &os, NameTable &nt,
                                     CppEmitterPlacementState *ps = nullptr,
-                                    const llvm::DenseMap<int64_t, llvm::SmallVector<pyc::DelayLineOp>> *delayLoopLines = nullptr) {
+                                    const llvm::DenseMap<int64_t, llvm::SmallVector<pyc::DelayLineOp>> *delayLoopLines = nullptr,
+                                    llvm::StringRef structName = llvm::StringRef()) {
   if (ps) {
     for (Value v : op.getOperands())
       (void)ps->emitLocalDeclIfNeeded(v, v.getType(), nt.get(v), os);
@@ -721,6 +722,62 @@ static LogicalResult emitCombAssign(Operation &op, llvm::raw_ostream &os, NameTa
                    << nt.get(m.getB()) << ")";
                },
                ps);
+    return success();
+  }
+  if (auto p = dyn_cast<pyc::PrioSelectOp>(op)) {
+    unsigned w = bitWidth(p.getResult().getType());
+    assignExpr(p.getResult(), p.getType(), os, nt,
+               [&](llvm::raw_ostream &e) {
+                 std::string expr = nt.get(p.getDefaultValue());
+                 for (unsigned i = p.getVals().size(); i-- > 0;)
+                   expr = "pyc::cpp::mux<" + std::to_string(w) + ">(" +
+                          nt.get(p.getConds()[i]) + ", " + nt.get(p.getVals()[i]) +
+                          ", " + expr + ")";
+                 e << expr;
+               },
+               ps);
+    return success();
+  }
+  if (auto s = dyn_cast<pyc::IndexedSelectOp>(op)) {
+    unsigned w = bitWidth(s.getResult().getType());
+    const std::string defName = nt.get(s.getDefaultValue());
+    std::string expr;
+    bool table = !structName.empty() && bitWidth(s.getIndex().getType()) <= 64;
+    for (Value arm : s.getArms())
+      if (getValueCppStorage(arm) != CppStorageKind::Struct)
+        table = false;
+    if (table) {
+      const std::string tbl = nt.unique("_pyc_rf");
+      const std::string idxv = nt.unique("_pyc_rf_idx");
+      const std::uint64_t lo = static_cast<std::uint64_t>(s.getLo());
+      const std::uint64_t n = s.getArms().size();
+      os << "    static const pyc::cpp::Wire<" << w << "> " << structName
+         << "::* const " << tbl << "[" << n << "] = {";
+      for (unsigned i = 0; i < n; ++i) {
+        if (i)
+          os << ", ";
+        os << "&" << structName << "::" << nt.get(s.getArms()[i]);
+      }
+      os << "};\n";
+      os << "    const std::uint64_t " << idxv << " = " << nt.get(s.getIndex())
+         << ".value();\n";
+      expr = "(" + idxv + " - " + std::to_string(lo) + "u <= " +
+             std::to_string(n - 1) + "u) ? (this->*" + tbl + "[" + idxv + " - " +
+             std::to_string(lo) + "u]) : " + defName;
+    } else {
+      const unsigned iw = bitWidth(s.getIndex().getType());
+      expr = defName;
+      for (unsigned i = s.getArms().size(); i-- > 0;) {
+        const std::uint64_t key = static_cast<std::uint64_t>(s.getLo()) + i;
+        expr = "pyc::cpp::mux<" + std::to_string(w) + ">(pyc::cpp::eq<" +
+               std::to_string(iw) + ">(" + nt.get(s.getIndex()) +
+               ", pyc::cpp::Wire<" + std::to_string(iw) + ">({0x" +
+               llvm::utohexstr(key) + "ull})), " + nt.get(s.getArms()[i]) +
+               ", " + expr + ")";
+      }
+    }
+    assignExpr(s.getResult(), s.getType(), os, nt,
+               [&](llvm::raw_ostream &e) { e << expr; }, ps);
     return success();
   }
   if (auto s = dyn_cast<arith::SelectOp>(op)) {
@@ -1101,7 +1158,8 @@ static LogicalResult emitCombMethod(pyc::CombOp comb,
                                         &combIndices,
                                     const llvm::DenseMap<int64_t, llvm::SmallVector<pyc::DelayLineOp>>
                                         *delayLoopLines = nullptr,
-                                    const LaneMarkTable *laneMarks = nullptr) {
+                                    const LaneMarkTable *laneMarks = nullptr,
+                                    llvm::StringRef structName = llvm::StringRef()) {
   if (comb.getBody().empty())
     return comb.emitError("pyc.comb must have a non-empty region");
 
@@ -1142,7 +1200,7 @@ static LogicalResult emitCombMethod(pyc::CombOp comb,
       os << "  inline void " << partName << "() {\n";
       placement.beginMethod(partName);
       for (Operation *op : part.second) {
-        if (failed(emitCombAssign(*op, os, nt, &placement, delayLoopLines)))
+        if (failed(emitCombAssign(*op, os, nt, &placement, delayLoopLines, structName)))
           return failure();
       }
       os << "  }\n\n";
@@ -1178,7 +1236,7 @@ static LogicalResult emitCombMethod(pyc::CombOp comb,
   placement.beginMethod(methodName);
   emitCombInputGuard(comb, os, nt, idx);
   for (Operation *op : combOps) {
-    if (failed(emitCombAssign(*op, os, nt, &placement, delayLoopLines)))
+    if (failed(emitCombAssign(*op, os, nt, &placement, delayLoopLines, structName)))
       return failure();
   }
 
@@ -2760,7 +2818,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   for (auto [i, comb] : llvm::enumerate(combs)) {
     if (failed(emitCombMethod(comb, os, nt, static_cast<unsigned>(i), opts,
                               *schedule, combIndex, &delayLoopLines,
-                              &laneMarkTable)))
+                              &laneMarkTable, f.getSymName())))
       return failure();
   }
 

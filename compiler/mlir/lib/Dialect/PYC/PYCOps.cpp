@@ -1094,5 +1094,108 @@ DEFINE_COMPARE_BINARY_VERIFY(SltOp)
 #undef DEFINE_COMPARE_BINARY_VERIFY
 
 
+
+ParseResult PrioSelectOp::parse(OpAsmParser &parser, OperationState &result) {
+  SmallVector<OpAsmParser::UnresolvedOperand> condOperands, valOperands;
+  OpAsmParser::UnresolvedOperand defaultOperand;
+  Type payloadTy;
+  auto condItem = [&]() -> ParseResult {
+    OpAsmParser::UnresolvedOperand c;
+    if (parser.parseOperand(c))
+      return failure();
+    condOperands.push_back(c);
+    return success();
+  };
+  auto valItem = [&]() -> ParseResult {
+    OpAsmParser::UnresolvedOperand v;
+    if (parser.parseOperand(v))
+      return failure();
+    valOperands.push_back(v);
+    return success();
+  };
+  if (parser.parseOperand(defaultOperand) || parser.parseComma() ||
+      parser.parseCommaSeparatedList(OpAsmParser::Delimiter::Square, condItem) ||
+      parser.parseComma() ||
+      parser.parseCommaSeparatedList(OpAsmParser::Delimiter::Square, valItem) ||
+      parser.parseOptionalAttrDict(result.attributes) ||
+      parser.parseColonType(payloadTy) ||
+      parser.resolveOperand(defaultOperand, payloadTy, result.operands) ||
+      parser.resolveOperands(condOperands, parser.getBuilder().getI1Type(),
+                             result.operands) ||
+      parser.resolveOperands(valOperands, payloadTy, result.operands))
+    return failure();
+  result.addTypes(payloadTy);
+  return success();
+}
+
+void PrioSelectOp::print(OpAsmPrinter &p) {
+  p << " " << getDefaultValue() << ", [";
+  llvm::interleaveComma(getConds(), p);
+  p << "], [";
+  llvm::interleaveComma(getVals(), p);
+  p << "]";
+  p.printOptionalAttrDict((*this)->getAttrs());
+  p << " : " << getDefaultValue().getType();
+}
+
+LogicalResult PrioSelectOp::verify() {
+  if (getConds().empty())
+    return emitOpError("needs at least one condition");
+  if (getConds().size() != getVals().size())
+    return emitOpError("conds and vals must have equal length");
+  Type payload = getDefaultValue().getType();
+  if (getResult().getType() != payload)
+    return emitOpError("result type must match the default type");
+  for (Value v : getVals())
+    if (v.getType() != payload)
+      return emitOpError("vals must match the default type");
+  return success();
+}
+
+ParseResult IndexedSelectOp::parse(OpAsmParser &parser,
+                                   OperationState &result) {
+  OpAsmParser::UnresolvedOperand indexOperand, defaultOperand;
+  SmallVector<OpAsmParser::UnresolvedOperand> armOperands;
+  Type indexTy, payloadTy;
+  auto armItem = [&]() -> ParseResult {
+    OpAsmParser::UnresolvedOperand a;
+    if (parser.parseOperand(a))
+      return failure();
+    armOperands.push_back(a);
+    return success();
+  };
+  if (parser.parseOperand(indexOperand) || parser.parseComma() ||
+      parser.parseOperand(defaultOperand) || parser.parseComma() ||
+      parser.parseCommaSeparatedList(OpAsmParser::Delimiter::Square, armItem) ||
+      parser.parseOptionalAttrDict(result.attributes) ||
+      parser.parseColonType(indexTy) || parser.parseComma() ||
+      parser.parseType(payloadTy) ||
+      parser.resolveOperand(indexOperand, indexTy, result.operands) ||
+      parser.resolveOperand(defaultOperand, payloadTy, result.operands) ||
+      parser.resolveOperands(armOperands, payloadTy, result.operands))
+    return failure();
+  result.addTypes(payloadTy);
+  return success();
+}
+
+void IndexedSelectOp::print(OpAsmPrinter &p) {
+  p << " " << getIndex() << ", " << getDefaultValue() << ", [";
+  llvm::interleaveComma(getArms(), p);
+  p << "]";
+  p.printOptionalAttrDict((*this)->getAttrs());
+  p << " : " << getIndex().getType() << ", " << getDefaultValue().getType();
+}
+
+LogicalResult IndexedSelectOp::verify() {
+  Type payload = getDefaultValue().getType();
+  if (getResult().getType() != payload)
+    return emitOpError("result type must match the default type");
+  for (Value arm : getArms())
+    if (arm.getType() != payload)
+      return emitOpError("arms must match the default type");
+  return success();
+}
+
+
 #define GET_OP_CLASSES
 #include "pyc/Dialect/PYC/PYCOps.cpp.inc"
