@@ -40,7 +40,7 @@ def main() -> None:
                 if looped != (mode == "loop"):
                     raise AssertionError(f"{source} {mode}: loop lowering={looped}")
                 i = text.find("if (_pyc_fused_rise)")
-                j = text.find("void transfer()")
+                j = text.find("void tick_commit()")
                 if mode == "loop" and i >= 0 and j > i:
                     # The fused commit must stay single-phase and table-
                     # driven: direct_commit() with no per-lane emitted dirty
