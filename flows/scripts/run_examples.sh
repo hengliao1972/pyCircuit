@@ -142,7 +142,7 @@ PY
 done < <(python3 "${DISCOVER}" --root "${EX_DIR}" --tier all --format tsv)
 
 # Project build flow smoke checks (multi-.pyc + parallel pycc + CMake/Ninja).
-for bex in counter huge_hierarchy_stress boundary_value_ports bundle_probe_expand trace_dsl_smoke; do
+for bex in counter ext_dct8 huge_hierarchy_stress boundary_value_ports bundle_probe_expand trace_dsl_smoke; do
   ex="${EX_DIR}/${bex}/tb_${bex}.py"
   [[ -f "${ex}" ]] || continue
   count=$((count+1))
@@ -659,24 +659,26 @@ else
     pyc_warn "positive check failed: missing top.hpp for phase API check"
     fail=1
   else
-    if ! grep -q "void comb();" "${h}"; then
-      pyc_warn "positive check failed: missing comb() API (Decision 0027)"
+    # 2026-11-27 contract slimming: the comb/tick/commit/transfer/step
+    # forwarder aliases are gone; the surface is eval()/tick_sample()/tick_commit().
+    if grep -q "void comb();" "${h}"; then
+      pyc_warn "positive check failed: comb() forwarder should be gone"
       fail=1
     fi
-    if ! grep -q "void tick();" "${h}"; then
-      pyc_warn "positive check failed: missing tick() API (Decision 0027)"
+    if ! grep -q "void tick_sample();" "${h}"; then
+      pyc_warn "positive check failed: missing tick_sample() API"
       fail=1
     fi
-    if ! grep -q "void commit();" "${h}"; then
-      pyc_warn "positive check failed: missing commit() API (Decision 0026/0027)"
+    if grep -q "void commit();" "${h}"; then
+      pyc_warn "positive check failed: commit() forwarder should be gone"
       fail=1
     fi
-    if ! grep -q "void transfer();" "${h}"; then
-      pyc_warn "positive check failed: missing transfer() API (Decision 0001)"
+    if ! grep -q "void tick_commit();" "${h}"; then
+      pyc_warn "positive check failed: missing tick_commit() API"
       fail=1
     fi
-    if ! grep -q "void step();" "${h}"; then
-      pyc_warn "positive check failed: missing step() API (Decision 0027)"
+    if grep -q "void step();" "${h}"; then
+      pyc_warn "positive check failed: step() forwarder should be gone"
       fail=1
     fi
   fi
@@ -686,20 +688,20 @@ else
     pyc_warn "positive check failed: missing top.cpp for phase API check"
     fail=1
   else
-    if ! grep -q "void top::comb() { eval(); }" "${cpp}"; then
-      pyc_warn "positive check failed: comb() should delegate to eval()"
+    if grep -q "tick_compute" "${cpp}"; then
+      pyc_warn "positive check failed: legacy tick_compute name remains"
       fail=1
     fi
-    if ! grep -q "void top::tick() { tick_compute(); }" "${cpp}"; then
-      pyc_warn "positive check failed: tick() should delegate to tick_compute()"
+    if ! grep -q "void top::tick_sample() {" "${cpp}"; then
+      pyc_warn "positive check failed: missing real tick_sample() body"
       fail=1
     fi
-    if ! grep -q "void top::transfer() { tick_commit(); }" "${cpp}"; then
-      pyc_warn "positive check failed: transfer() should delegate to tick_commit()"
+    if ! grep -q "void top::tick_commit() {" "${cpp}"; then
+      pyc_warn "positive check failed: missing real tick_commit() body"
       fail=1
     fi
-    if ! grep -q "commit();" "${cpp}"; then
-      pyc_warn "positive check failed: expected step() to call commit()"
+    if grep -q "void top::comb() { eval(); }" "${cpp}"; then
+      pyc_warn "positive check failed: comb() forwarder should be gone"
       fail=1
     fi
   fi
@@ -1054,7 +1056,6 @@ int main() {
 
   // ---- sync_mem: entry-addressed ----
   Wire<1> clk(0);
-  Wire<1> rst(0);
   Wire<1> ren(0);
   Wire<8> raddr(0);
   Wire<32> rdata(0);
@@ -1063,21 +1064,34 @@ int main() {
   Wire<32> wdata(0);
   Wire<4> wstrb(0);
 
-  pyc_sync_mem<8, 32, 16> sm(clk, rst, ren, raddr, rdata, wvalid, waddr, wdata, wstrb);
+  // sync_mem is now pyc_sync_mem_nm with read_mode=old (verified separately
+  // against the legacy class); watch-event coverage lives on byte_mem below.
+  const pyc::cpp::Wire<1> *sm_rens[] = {&ren};
+  const pyc::cpp::Wire<8> *sm_ras[] = {&raddr};
+  pyc::cpp::Wire<32> *sm_rds[] = {&rdata};
+  const pyc::cpp::Wire<1> *sm_wvs[] = {&wvalid};
+  const pyc::cpp::Wire<8> *sm_was[] = {&waddr};
+  const pyc::cpp::Wire<32> *sm_wds[] = {&wdata};
+  const pyc::cpp::Wire<4> *sm_wss[] = {&wstrb};
+  pycSyncMemNM<8, 32, 16, 1, 1, true> sm(clk, sm_rens, sm_ras, sm_rds,
+                                             sm_wvs, sm_was, sm_wds, sm_wss);
   sm.pokeEntry(3, 0x11223344u);
 
   const std::uint64_t h0 = sm.mem_hash();
-  sm.mem_watch(0, 15);
 
   // Read @3.
   ren = Wire<1>(1);
   raddr = Wire<8>(3);
   clk = Wire<1>(1);
-  sm.tick_compute();
+  sm.tick_sample();
   sm.tick_commit();
   clk = Wire<1>(0);
-  sm.tick_compute();
+  sm.tick_sample();
   sm.tick_commit();
+  if (rdata.value() != 0x11223344u) {
+    std::cerr << "sync_mem_nm(old) read did not return the stored entry\n";
+    return 2;
+  }
 
   // Write @3.
   ren = Wire<1>(0);
@@ -1086,41 +1100,20 @@ int main() {
   wdata = Wire<32>(0x55667788u);
   wstrb = Wire<4>(0xFu);
   clk = Wire<1>(1);
-  sm.tick_compute();
+  sm.tick_sample();
   sm.tick_commit();
   clk = Wire<1>(0);
-  sm.tick_compute();
+  sm.tick_sample();
   sm.tick_commit();
 
-  const bool has_sync_read = [&]() {
-    for (const auto &ev : sm.mem_watch_events()) {
-      if (ev.kind == pyc_sync_mem<8, 32, 16>::MemWatchEvent::Kind::Read)
-        return true;
-    }
-    return false;
-  }();
-  const bool has_sync_write = [&]() {
-    for (const auto &ev : sm.mem_watch_events()) {
-      if (ev.kind == pyc_sync_mem<8, 32, 16>::MemWatchEvent::Kind::Write)
-        return true;
-    }
-    return false;
-  }();
-  if (!has_sync_read || !has_sync_write) {
-    std::cerr << "missing sync_mem watch events (read/write)\n";
-    return 2;
-  }
   if (sm.peekEntry(3) != 0x55667788u) {
-    std::cerr << "sync_mem write did not commit\n";
+    std::cerr << "sync_mem_nm write did not commit\n";
     return 3;
   }
   if (sm.mem_hash() == h0) {
-    std::cerr << "sync_mem hash did not change after write\n";
+    std::cerr << "sync_mem_nm hash did not change after write\n";
     return 4;
   }
-
-  // Dump just the written entry.
-  sm.mem_dump(std::cout, 3, 3);
 
   // ---- byte_mem: byte-addressed ----
   Wire<8> braddr(0);
@@ -1130,7 +1123,7 @@ int main() {
   Wire<32> bwdata(0);
   Wire<4> bwstrb(0);
 
-  pyc_byte_mem<8, 32, 64> bm(clk, rst, braddr, brdata, bwvalid, bwaddr, bwdata, bwstrb);
+  pycByteMem<8, 32, 64> bm(clk, braddr, brdata, bwvalid, bwaddr, bwdata, bwstrb);
   bm.mem_watch(0, 63);
 
   // Force a read recompute after enabling watch.
@@ -1143,19 +1136,19 @@ int main() {
   bwdata = Wire<32>(0xAABBCCDDu);
   bwstrb = Wire<4>(0xFu);
   clk = Wire<1>(1);
-  bm.tick_compute();
+  bm.tick_sample();
   bm.tick_commit();
 
   const bool has_byte_read = [&]() {
     for (const auto &ev : bm.mem_watch_events()) {
-      if (ev.kind == pyc_byte_mem<8, 32, 64>::MemWatchEvent::Kind::Read)
+      if (ev.kind == pycByteMem<8, 32, 64>::MemWatchEvent::Kind::Read)
         return true;
     }
     return false;
   }();
   const bool has_byte_write = [&]() {
     for (const auto &ev : bm.mem_watch_events()) {
-      if (ev.kind == pyc_byte_mem<8, 32, 64>::MemWatchEvent::Kind::Write)
+      if (ev.kind == pycByteMem<8, 32, 64>::MemWatchEvent::Kind::Write)
         return true;
     }
     return false;
