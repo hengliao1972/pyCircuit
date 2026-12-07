@@ -4,6 +4,7 @@ This project is still in an early prototype stage; APIs and generated outputs ma
 
 ## Unreleased
 
+- Replace `pyc.byte_mem` with `pyc.async_mem_nm` (N combinational read ports x M synchronous write ports) and add optional static `init` to `async_mem_nm` / `sync_mem_nm`.
 - C++ emitter: reevaluate fused combinational logic only when an input changes.
   A same-tick dependency schedule marks downstream comb groups dirty, and
   register, FIFO, and memory commits wake only the groups whose visible outputs

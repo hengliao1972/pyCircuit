@@ -49,7 +49,7 @@ struct EliminateDeadInstancesPass : public PassWrapper<EliminateDeadInstancesPas
     top->walk([&](func::FuncOp callee) {
       auto name = callee.getName();
       callee.walk([&](Operation *op) {
-        if (isa<pyc::ByteMemOp, pyc::SyncMemNMOp>(op))
+        if (isa<pyc::AsyncMemNMOp, pyc::SyncMemNMOp>(op))
           memCallees.insert(name);
         else if (auto inst = dyn_cast<pyc::InstanceOp>(op))
           if (auto calleeAttr =

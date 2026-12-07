@@ -2,6 +2,7 @@
 
 #include "pyc/Dialect/PYC/PYCOps.h"
 #include "pyc/Dialect/PYC/PYCTypes.h"
+#include "pyc/Dialect/PYC/MemInitAttr.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -434,10 +435,10 @@ struct NetDecl {
 static std::string opSortKey(Operation *op, NameTable &nt) {
   if (auto a = dyn_cast<pyc::AssignOp>(op))
     return nt.get(a.getDst());
-  if (auto mem = dyn_cast<pyc::ByteMemOp>(op)) {
+  if (auto mem = dyn_cast<pyc::AsyncMemNMOp>(op)) {
     if (auto nameAttr = mem->getAttrOfType<StringAttr>("name"))
       return sanitizeId(nameAttr.getValue());
-    return nt.get(mem.getRdata());
+    return mem.getRdatas().empty() ? "" : nt.get(*mem.getRdatas().begin());
   }
   if (auto mem = dyn_cast<pyc::SyncMemNMOp>(op)) {
     if (auto nameAttr = mem->getAttrOfType<StringAttr>("name"))
@@ -671,7 +672,7 @@ static LogicalResult emitFunc(func::FuncOp f, raw_ostream &os, const VerilogEmit
         instOps.push_back(&op);
         continue;
       }
-      if (isa<pyc::RegOp, pyc::FifoOp, pyc::ByteMemOp>(op)) {
+      if (isa<pyc::RegOp, pyc::FifoOp, pyc::AsyncMemNMOp>(op)) {
         seqInstOps.push_back(&op);
         continue;
       }
@@ -862,30 +863,58 @@ static LogicalResult emitFunc(func::FuncOp f, raw_ostream &os, const VerilogEmit
         os << ");\n";
         continue;
       }
-      if (auto mem = dyn_cast<pyc::ByteMemOp>(op)) {
-        auto addrTy = dyn_cast<IntegerType>(mem.getRaddr().getType());
-        auto dataTy = dyn_cast<IntegerType>(mem.getRdata().getType());
+      // Pack port groups LSB-first (port k = bits [k*W +: W]); the
+      // concatenation lists the high index first.
+      auto pack = [&](auto range) {
+        std::string cat;
+        for (auto v : llvm::reverse(range)) {
+          if (!cat.empty())
+            cat += ", ";
+          cat += nt.get(v);
+        }
+        return "{" + cat + "}";
+      };
+      auto appendInitParams = [&](Operation *memOp) {
+        auto initAttr = memOp->getAttrOfType<StringAttr>("init");
+        if (!initAttr)
+          return;
+        auto bytes = decodeMemInitBytes(initAttr.getValue());
+        if (!bytes || bytes->empty())
+          return;
+        os << ", .INIT_LEN(" << bytes->size() << "), .INIT_DATA("
+           << bytes->size() * 8 << "'h"
+           << reverseHexBytePairs(initAttr.getValue()) << ")";
+      };
+      if (auto mem = dyn_cast<pyc::AsyncMemNMOp>(op)) {
+        auto addrTy = dyn_cast<IntegerType>(mem.getRaddrs()[0].getType());
+        auto dataTy = dyn_cast<IntegerType>(mem.getRdatas()[0].getType());
         if (!addrTy || !dataTy)
-          return mem.emitError("verilog emitter only supports integer byte_mem types");
+          return mem.emitError("verilog emitter only supports integer async_mem_nm types");
 
         auto depthAttr = mem->getAttrOfType<IntegerAttr>("depth");
         if (!depthAttr)
           return mem.emitError("missing integer attribute `depth`");
         auto depth = depthAttr.getValue().getZExtValue();
+        unsigned rp = mem.getRens().size();
+        unsigned wp = mem.getWvalids().size();
 
-        std::string inst = nt.get(mem.getRdata()) + "_inst";
+        std::string inst = nt.get(mem.getRdatas()[0]) + "_inst";
         if (auto nameAttr = mem->getAttrOfType<StringAttr>("name"))
           inst = sanitizeId(nameAttr.getValue());
 
-        os << "pyc_byte_mem #(.ADDR_WIDTH(" << addrTy.getWidth() << "), .DATA_WIDTH(" << dataTy.getWidth() << "), .DEPTH("
-           << depth << ")) " << inst << " (\n";
+        os << "pyc_async_mem_nm #(.ADDR_WIDTH(" << addrTy.getWidth()
+           << "), .DATA_WIDTH(" << dataTy.getWidth() << "), .DEPTH(" << depth
+           << "), .R_PORTS(" << rp << "), .W_PORTS(" << wp << ")";
+        appendInitParams(op);
+        os << ") " << inst << " (\n";
         os << "  .clk(" << nt.get(mem.getClk()) << "),\n";
-        os << "  .raddr(" << nt.get(mem.getRaddr()) << "),\n";
-        os << "  .rdata(" << nt.get(mem.getRdata()) << "),\n";
-        os << "  .wvalid(" << nt.get(mem.getWvalid()) << "),\n";
-        os << "  .waddr(" << nt.get(mem.getWaddr()) << "),\n";
-        os << "  .wdata(" << nt.get(mem.getWdata()) << "),\n";
-        os << "  .wstrb(" << nt.get(mem.getWstrb()) << ")\n";
+        os << "  .rens(" << pack(mem.getRens()) << "),\n";
+        os << "  .raddrs(" << pack(mem.getRaddrs()) << "),\n";
+        os << "  .rdatas(" << pack(mem.getRdatas()) << "),\n";
+        os << "  .wvalids(" << pack(mem.getWvalids()) << "),\n";
+        os << "  .waddrs(" << pack(mem.getWaddrs()) << "),\n";
+        os << "  .wdatas(" << pack(mem.getWdatas()) << "),\n";
+        os << "  .wstrbs(" << pack(mem.getWstrbs()) << ")\n";
         os << ");\n";
         continue;
       }
@@ -903,21 +932,12 @@ static LogicalResult emitFunc(func::FuncOp f, raw_ostream &os, const VerilogEmit
         std::string inst = nt.get(mem.getRdatas()[0]);
         if (auto nameAttr = mem->getAttrOfType<StringAttr>("name"))
           inst = sanitizeId(nameAttr.getValue());
-        // Pack port groups LSB-first (port k = bits [k*W +: W]); the
-        // concatenation lists the high index first.
-        auto pack = [&](auto range) {
-          std::string cat;
-          for (auto v : llvm::reverse(range)) {
-            if (!cat.empty())
-              cat += ", ";
-            cat += nt.get(v);
-          }
-          return "{" + cat + "}";
-        };
         os << "pyc_sync_mem_nm #(.ADDR_WIDTH(" << addrTy.getWidth()
            << "), .DATA_WIDTH(" << dataTy.getWidth() << "), .DEPTH(" << depth
            << "), .R_PORTS(" << rp << "), .W_PORTS(" << wp << "), .READ_MODE("
-           << (mem.getReadMode() == "old" ? 1 : 0) << ")) " << inst << " (\n";
+           << (mem.getReadMode() == "old" ? 1 : 0) << ")";
+        appendInitParams(op);
+        os << ") " << inst << " (\n";
         os << "  .clk(" << nt.get(mem.getClk()) << "),\n";
         os << "  .rens(" << pack(mem.getRens()) << "),\n";
         os << "  .raddrs(" << pack(mem.getRaddrs()) << "),\n";

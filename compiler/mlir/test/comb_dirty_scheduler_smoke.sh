@@ -149,6 +149,7 @@ for required in \
   'kOutValidChanged' \
   'kOutDataChanged' \
   'pyc_sync_mem_nm' \
+  'pycAsyncMemNM' \
   '_pyc_commit_changed_' \
   '_pyc_comb_dirty.markWordUnchecked'; do
   if ! grep -q "${required}" "${primitive_cpp}"; then

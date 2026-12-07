@@ -3329,3 +3329,35 @@ attached, yet it is stored every edge.
 **Source**
 - Single-phase commit simplification: make the fused update path the mainline and let
   the two-phase path be the fallback for feedback, memories, delay lines and CDC.
+
+## Decision 0149: Byte-addressed memory is one N-read × M-write op with explicit static init
+
+**Status:** Accepted
+
+**Context / Goal**
+`pyc.byte_mem` is a 1R1W prototype. Chisel `Mem` needs N asynchronous reads and
+M writes, and ROM-style arrays need contents at time 0 instead of a deep mux
+tree. Keeping the old op name would hide both the port shape and the new init
+contract.
+
+**Decision (strong constraint / required changes)**
+- Replace `pyc.byte_mem` with `pyc.async_mem_nm` (no compatibility alias):
+  combinational read, synchronous byte-enable write, byte-addressed `depth`,
+  N read ports (optional `ren` output gate) and M write ports. Higher write
+  index wins a same-address conflict; reads observe the pre-transfer array
+  (Decision 0114/0122 default RDW).
+- Both `pyc.async_mem_nm` and `pyc.sync_mem_nm` accept an optional `init`
+  hex string attribute in address order. Async length is `depth` bytes; sync
+  length is `depth * ceil(dataWidth/8)` bytes (each entry little-endian).
+  Init is visible at time 0 and is not cleared by reset (Decision 0115).
+- Verifiers reject malformed init length/hex, invalid port counts and type
+  mismatches. Backends lower init explicitly: C++ constructor data; Verilog
+  `initial` from an `INIT_LEN`/`INIT_DATA` parameter (no external file).
+- Dead-state elimination must not erase a memory that carries `init` or whose
+  read results are still used.
+
+**Implications**
+- Hard break for textual `.pyc` users of `pyc.byte_mem`; migrate to
+  `pyc.async_mem_nm` with one read port.
+- Large inline init grows generated sources; the async primitive keeps
+  `INIT_MEMH` for external images.

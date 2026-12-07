@@ -116,16 +116,20 @@ Notes (prototype constraints):
 
 ## 4) Memory
 
-### 4.1 `pyc_byte_mem` (byte-addressed, prototype)
+### 4.1 `pyc_async_mem_nm` (byte-addressed, N-read x M-write, combinational read)
 
-- Verilog: `module pyc_byte_mem #(ADDR_WIDTH, DATA_WIDTH, DEPTH) (...)` (`runtime/verilog/pyc_byte_mem.v`)
-- C++: `pyc::cpp::pyc_byte_mem<AddrWidth, DataWidth, DepthBytes>` (`runtime/cpp/pyc_byte_mem.hpp`)
+- Verilog: `module pyc_async_mem_nm #(ADDR_WIDTH, DATA_WIDTH, DEPTH, R_PORTS, W_PORTS, INIT_LEN, INIT_DATA, INIT_MEMH) (...)` (`runtime/verilog/pyc_async_mem_nm.v`)
+- C++: `pyc::cpp::pycAsyncMemNM<AddrWidth, DataWidth, DepthBytes, RPorts, WPorts>` (`runtime/cpp/pyc_async_mem.hpp`)
+- DSL: `m.async_mem_nm(clk, [raddr0, (ren1, raddr1), ...], [(wvalid, waddr, wdata, wstrb), ...], depth=..., name=..., init=...)` returns one read-data signal per read port; `async_mem()` is the 1R1W shorthand.
 
-Semantics (prototype):
-- Read is combinational: `rdata` reflects `mem[raddr]`.
+Semantics:
+- Read is combinational: `rdata[k] = ren[k] ? mem[raddr[k] ...] : 0` (little-endian byte assembly).
 - Write is synchronous on posedge: when `wvalid`, update bytes selected by `wstrb`.
-- Simulation initializes memory bytes to 0 by default (deterministic).
-- Reset does not clear memory; testbenches can initialize contents via `memh` (SV) or poke helpers (C++).
+- Write ports apply in index order; a higher index wins a same-address same-cycle conflict.
+- Reads see the pre-write array (old-data RDW).
+- `DEPTH` is in bytes; out-of-range bytes read as 0.
+- Optional `init` is an address-ordered hex byte string of exactly `DEPTH` bytes; it is visible at time 0 and reset does not clear it. Without `init`, simulation initializes bytes to 0.
+- Verilog port groups are packed LSB-first (port k = bits `[k*W +: W]`).
 
 ### 4.2 `pyc_sync_mem_nm` (N-read x M-write, synchronous read, registered outputs)
 
@@ -133,9 +137,9 @@ The single synchronous-memory primitive: every 1R1W / 2R1W / N x M shape is
 this op with a different port count (`pyc.sync_mem` / `pyc.sync_mem_dp` were
 unified into it).
 
-- Verilog: `module pyc_sync_mem_nm #(ADDR_WIDTH, DATA_WIDTH, DEPTH, R_PORTS, W_PORTS, READ_MODE) (...)` (`runtime/verilog/pyc_sync_mem_nm.v`)
+- Verilog: `module pyc_sync_mem_nm #(ADDR_WIDTH, DATA_WIDTH, DEPTH, R_PORTS, W_PORTS, READ_MODE, INIT_LEN, INIT_DATA) (...)` (`runtime/verilog/pyc_sync_mem_nm.v`)
 - C++: `pyc::cpp::pyc_sync_mem_nm<AddrWidth, DataWidth, DepthEntries, RPorts, WPorts, bool OldData = false>` (`runtime/cpp/pyc_sync_mem.hpp`)
-- DSL: `m.sync_mem_nm(clk, [(ren, raddr), ...], [(wvalid, waddr, wdata, wstrb), ...], depth=..., name=..., read_mode=...)` returns one read-data signal per read port; `sync_mem()` / `sync_mem_dp()` remain as 1R1W / 2R1W shorthands (they emit `read_mode="old"`).
+- DSL: `m.sync_mem_nm(clk, [(ren, raddr), ...], [(wvalid, waddr, wdata, wstrb), ...], depth=..., name=..., read_mode=..., init=...)` returns one read-data signal per read port; `sync_mem()` / `sync_mem_dp()` remain as 1R1W / 2R1W shorthands (they emit `read_mode="old"`).
 
 Ports (Verilog packs port *k* into bits `[k*WIDTH +: WIDTH]`):
 
@@ -153,6 +157,11 @@ Write ports apply in index order, so a higher index wins a same-address
 same-cycle conflict. Simulation initializes memory entries to 0 by default
 (deterministic). Reset does not clear memory contents, and the port carries no
 `rst`.
+
+`init` is an address-ordered hex byte string of exactly
+`depth * ceil(DATA_WIDTH/8)` bytes (each entry is little-endian, entry 0 first).
+It is visible at time 0; high bits beyond `DATA_WIDTH` in the last byte of an
+entry are ignored.
 
 ## 5) CDC
 

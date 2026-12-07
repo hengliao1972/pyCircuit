@@ -37,7 +37,8 @@ public:
                   const Wire<1> *const *wvalids,
                   const Wire<AddrWidth> *const *waddrs,
                   const Wire<DataWidth> *const *wdatas,
-                  const Wire<StrbWidth> *const *wstrbs)
+                  const Wire<StrbWidth> *const *wstrbs,
+                  const std::uint64_t *initWords = nullptr)
       : ClockedElement<pycSyncMemNM<AddrWidth, DataWidth, DepthEntries, RPorts, WPorts, OldData>>(clk) {
     for (unsigned i = 0; i < RPorts; ++i) {
       ren[i] = rens[i];
@@ -49,6 +50,12 @@ public:
       waddr[k] = waddrs[k];
       wdata[k] = wdatas[k];
       wstrb[k] = wstrbs[k];
+    }
+    if (initWords) {
+      constexpr unsigned kWords = (DataWidth + 63) / 64;
+      for (std::size_t e = 0; e < DepthEntries; ++e)
+        for (unsigned w = 0; w < kWords; ++w)
+          mem_[e].setWord(w, initWords[e * kWords + w]);
     }
   }
 

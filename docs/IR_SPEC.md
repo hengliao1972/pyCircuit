@@ -190,7 +190,7 @@ into a single region:
   - `pyc.reg` → `pyc_reg` (`runtime/verilog/pyc_reg.v`)
   - `pyc.fifo` → `pyc_fifo` (`runtime/verilog/pyc_fifo.v`)
   - `pyc.async_fifo` → `pyc_async_fifo` (`runtime/verilog/pyc_async_fifo.v`)
-  - `pyc.byte_mem` → `pyc_byte_mem` (`runtime/verilog/pyc_byte_mem.v`)
+  - `pyc.async_mem_nm` → `pyc_async_mem_nm` (`runtime/verilog/pyc_async_mem_nm.v`)
   - `pyc.sync_mem_nm` → `pyc_sync_mem_nm` (`runtime/verilog/pyc_sync_mem_nm.v`)
   - `pyc.cdc_sync` → `pyc_cdc_sync` (`runtime/verilog/pyc_cdc_sync.v`)
 

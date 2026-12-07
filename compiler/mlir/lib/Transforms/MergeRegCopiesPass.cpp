@@ -102,7 +102,7 @@ static void appendValueKey(llvm::raw_ostream &os, Value value) {
 
 static bool isStateBoundary(Operation *def) {
   return isa<pyc::RegOp, pyc::DelayLineOp, pyc::DelayTapOp, pyc::SyncMemNMOp,
-             pyc::ByteMemOp, pyc::FifoOp, pyc::AsyncFifoOp, pyc::CdcSyncOp,
+             pyc::AsyncMemNMOp, pyc::FifoOp, pyc::AsyncFifoOp, pyc::CdcSyncOp,
              pyc::InstanceOp>(def);
 }
 
