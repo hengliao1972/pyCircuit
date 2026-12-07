@@ -135,26 +135,18 @@ struct NameTable {
   }
 };
 
+static std::string portNameFromAttrs(std::optional<ArrayAttr> names, unsigned idx,
+                                     llvm::StringRef fallback) {
+  if (names && *names && idx < names->size())
+    if (auto s = dyn_cast<StringAttr>((*names)[idx]))
+      return sanitizeId(s.getValue());
+  return std::string(fallback) + std::to_string(idx);
+}
+
 static std::string getPortName(func::FuncOp f, unsigned idx, bool isResult) {
-  std::string raw;
-  if (!isResult) {
-    if (auto names = f->getAttrOfType<ArrayAttr>("arg_names")) {
-      if (idx < names.size())
-        if (auto s = dyn_cast<StringAttr>(names[idx]))
-          raw = s.getValue().str();
-    }
-    if (raw.empty())
-      raw = "arg" + std::to_string(idx);
-    return sanitizeId(raw);
-  }
-  if (auto names = f->getAttrOfType<ArrayAttr>("result_names")) {
-    if (idx < names.size())
-      if (auto s = dyn_cast<StringAttr>(names[idx]))
-        raw = s.getValue().str();
-  }
-  if (raw.empty())
-    raw = "out" + std::to_string(idx);
-  return sanitizeId(raw);
+  return isResult
+             ? portNameFromAttrs(f->getAttrOfType<ArrayAttr>("result_names"), idx, "out")
+             : portNameFromAttrs(f->getAttrOfType<ArrayAttr>("arg_names"), idx, "arg");
 }
 
 static void computeUniquePortNames(func::FuncOp f, std::vector<std::string> &inNames, std::vector<std::string> &outNames) {
@@ -173,6 +165,22 @@ static void computeUniquePortNames(func::FuncOp f, std::vector<std::string> &inN
   for (unsigned i = 0; i < numResults; ++i) {
     outNames.push_back(nt.unique(getPortName(f, i, /*isResult=*/true)));
   }
+}
+
+// External-module ports carry their names in the ext symbol (the callee has no body).
+static void computeUniqueExtPortNames(pyc::ExtModuleOp ext,
+                                      std::vector<std::string> &inNames,
+                                      std::vector<std::string> &outNames) {
+  NameTable nt;
+  inNames.clear();
+  outNames.clear();
+  auto ft = ext.getFunctionType();
+  auto argNames = ext.getArgNames();
+  auto resultNames = ext.getResultNames();
+  for (unsigned i = 0; i < ft.getNumInputs(); ++i)
+    inNames.push_back(nt.unique(portNameFromAttrs(argNames, i, "arg")));
+  for (unsigned i = 0; i < ft.getNumResults(); ++i)
+    outNames.push_back(nt.unique(portNameFromAttrs(resultNames, i, "out")));
 }
 
 // Emit a single combinational assignment for the common scalar/elementwise op
@@ -733,13 +741,21 @@ static LogicalResult emitFunc(func::FuncOp f, raw_ostream &os, const VerilogEmit
       auto calleeAttr = op->getAttrOfType<FlatSymbolRefAttr>("callee");
       if (!calleeAttr)
         return inst.emitError("missing required FlatSymbolRefAttr `callee`");
-      auto callee = mod.lookupSymbol<func::FuncOp>(calleeAttr.getValue());
-      if (!callee)
-        return inst.emitError("callee symbol not found: ") << calleeAttr.getValue();
+      // A callee is either a func.func or an opaque pyc.ext_module boundary.
+      auto ext = mod.lookupSymbol<pyc::ExtModuleOp>(calleeAttr.getValue());
+      func::FuncOp callee;
+      if (!ext) {
+        callee = mod.lookupSymbol<func::FuncOp>(calleeAttr.getValue());
+        if (!callee)
+          return inst.emitError("callee symbol not found: ") << calleeAttr.getValue();
+      }
 
       std::vector<std::string> inPorts;
       std::vector<std::string> outPorts;
-      computeUniquePortNames(callee, inPorts, outPorts);
+      if (ext)
+        computeUniqueExtPortNames(ext, inPorts, outPorts);
+      else
+        computeUniquePortNames(callee, inPorts, outPorts);
       if (inPorts.size() != inst.getNumOperands())
         return inst.emitError("operand count does not match callee signature");
       if (outPorts.size() != inst.getNumResults())
@@ -762,7 +778,14 @@ static LogicalResult emitFunc(func::FuncOp f, raw_ostream &os, const VerilogEmit
       for (unsigned i = 0; i < outPorts.size(); ++i)
         outConn.push_back(nt.get(inst.getResult(i)));
 
-      os << callee.getSymName() << " " << instName << " (\n";
+      // External modules instantiate the user's Verilog top (default: symbol).
+      llvm::StringRef moduleName;
+      if (ext)
+        moduleName = ext.getVerilogTop() ? llvm::StringRef(*ext.getVerilogTop())
+                                         : llvm::StringRef(ext.getSymName());
+      else
+        moduleName = callee.getSymName();
+      os << moduleName << " " << instName << " (\n";
       unsigned totalPorts = static_cast<unsigned>(inPorts.size() + outPorts.size());
       unsigned emitted = 0;
 
