@@ -2447,7 +2447,7 @@ int main(int argc, char **argv) {
     pm.addNestedPass<func::FuncOp>(pyc::createStateLoopPartitionPass());
   // Demand mode drops undemanded pyc.name after identities were remapped,
   // before fuse-comb treats leftover names as barriers.
-  if (emitKind == "cpp" && observeNamed == "demand")
+  if (emitKind == "cpp")
     pm.addPass(pyc::createApplyObservationDemandPass(
         probePlanPath, traceCodegenPlanPath));
   const bool enableFuseComb = (!cppOnly) || !cppOnlyPreserveOps;
