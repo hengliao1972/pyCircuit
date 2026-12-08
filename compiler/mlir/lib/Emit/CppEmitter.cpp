@@ -1704,7 +1704,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       std::string seg = base;
       if (auto shortAttr = inst->getAttrOfType<StringAttr>("short_name"))
         seg = sanitizeId(shortAttr.getValue());
-      std::string member = nt.unique(base);
+      std::string member = nt.unique(base + "__inst");
 
       // An external module runs its own edge handling: no clock-only inference.
       std::vector<char> clockOnlyIn(inst.getNumOperands(), 0);
