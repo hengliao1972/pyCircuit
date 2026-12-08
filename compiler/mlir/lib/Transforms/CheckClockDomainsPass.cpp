@@ -27,7 +27,7 @@ static bool isResetType(Type t) { return isa<pyc::ResetType>(t); }
 static bool isIntType(Type t) { return isa<IntegerType>(t); }
 
 static bool isSequentialCut(Operation *op) {
-  return isa<pyc::RegOp, pyc::DelayLineOp, pyc::FifoOp, pyc::ByteMemOp, pyc::SyncMemNMOp, pyc::AsyncFifoOp, pyc::CdcSyncOp>(op);
+  return isa<pyc::RegOp, pyc::DelayLineOp, pyc::FifoOp, pyc::AsyncMemNMOp, pyc::SyncMemNMOp, pyc::AsyncFifoOp, pyc::CdcSyncOp>(op);
 }
 
 struct FuncClockSummary {
@@ -193,7 +193,7 @@ public:
           domMemo_.try_emplace(v, out);
           return out;
         }
-        if (auto m = dyn_cast<pyc::ByteMemOp>(def)) {
+        if (auto m = dyn_cast<pyc::AsyncMemNMOp>(def)) {
           out = domOfClock(m.getClk());
           domVisiting_.erase(v);
           domMemo_.try_emplace(v, out);
@@ -442,6 +442,13 @@ public:
           return out;
         }
         auto sym = SymbolTable::lookupSymbolIn(module_, calleeAttr.getValue());
+        if (dyn_cast_or_null<pyc::ExtModuleOp>(sym)) {
+          // External black-box boundary: the result inherits the union of its
+          // operand clock domains (docs/external-modules.md).
+          for (Value in : inst.getInputs())
+            out |= domain(in);
+          return out;
+        }
         auto callee = dyn_cast_or_null<func::FuncOp>(sym);
         if (!callee) {
           inst.emitError("pyc.instance callee is not a func.func symbol: ") << calleeAttr.getValue();
@@ -500,6 +507,12 @@ public:
           return out;
         }
         auto sym = SymbolTable::lookupSymbolIn(module_, calleeAttr.getValue());
+        if (dyn_cast_or_null<pyc::ExtModuleOp>(sym)) {
+          // External black-box boundary: depend on every input.
+          for (Value in : inst.getInputs())
+            out |= argDeps(in);
+          return out;
+        }
         auto callee = dyn_cast_or_null<func::FuncOp>(sym);
         if (!callee) {
           inst.emitError("pyc.instance callee is not a func.func symbol: ") << calleeAttr.getValue();
@@ -599,8 +612,15 @@ public:
         checkSampled(op, m.getClk(), sampled);
         return;
       }
-      if (auto m = dyn_cast<pyc::ByteMemOp>(op)) {
-        checkSampled(op, m.getClk(), {m.getRaddr(), m.getWvalid(), m.getWaddr(), m.getWdata(), m.getWstrb()});
+      if (auto m = dyn_cast<pyc::AsyncMemNMOp>(op)) {
+        SmallVector<Value, 32> sampled;
+        sampled.append(m.getRens().begin(), m.getRens().end());
+        sampled.append(m.getRaddrs().begin(), m.getRaddrs().end());
+        sampled.append(m.getWvalids().begin(), m.getWvalids().end());
+        sampled.append(m.getWaddrs().begin(), m.getWaddrs().end());
+        sampled.append(m.getWdatas().begin(), m.getWdatas().end());
+        sampled.append(m.getWstrbs().begin(), m.getWstrbs().end());
+        checkSampled(op, m.getClk(), sampled);
         return;
       }
       if (auto a = dyn_cast<pyc::AsyncFifoOp>(op)) {

@@ -383,7 +383,7 @@ public:
   }
 
   // No dedicated lane Wire: slice packed/survivor storage when the caller
-  // reads this name (undeclared pyc.name after --observe-named=demand).
+  // reads this name (undeclared pyc.name).
   template <unsigned W, unsigned StorageW>
   std::uint64_t addRegLazySlice(std::string path, Wire<StorageW> *storage,
                                 unsigned lsb, bool *write_valid,

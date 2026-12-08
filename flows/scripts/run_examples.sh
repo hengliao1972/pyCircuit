@@ -142,7 +142,7 @@ PY
 done < <(python3 "${DISCOVER}" --root "${EX_DIR}" --tier all --format tsv)
 
 # Project build flow smoke checks (multi-.pyc + parallel pycc + CMake/Ninja).
-for bex in counter huge_hierarchy_stress boundary_value_ports bundle_probe_expand trace_dsl_smoke; do
+for bex in counter ext_dct8 huge_hierarchy_stress boundary_value_ports bundle_probe_expand trace_dsl_smoke; do
   ex="${EX_DIR}/${bex}/tb_${bex}.py"
   [[ -f "${ex}" ]] || continue
   count=$((count+1))
@@ -1048,7 +1048,7 @@ cat > "${mem_obs_dir}/mem_observe.cpp" <<'CPP'
 #include <cstdint>
 #include <iostream>
 
-#include <cpp/pyc_byte_mem.hpp>
+#include <cpp/pyc_async_mem.hpp>
 #include <cpp/pyc_sync_mem.hpp>
 
 int main() {
@@ -1065,7 +1065,7 @@ int main() {
   Wire<4> wstrb(0);
 
   // sync_mem is now pyc_sync_mem_nm with read_mode=old (verified separately
-  // against the legacy class); watch-event coverage lives on byte_mem below.
+  // against the legacy class); watch-event coverage lives on async_mem_nm below.
   const pyc::cpp::Wire<1> *sm_rens[] = {&ren};
   const pyc::cpp::Wire<8> *sm_ras[] = {&raddr};
   pyc::cpp::Wire<32> *sm_rds[] = {&rdata};
@@ -1115,20 +1115,33 @@ int main() {
     return 4;
   }
 
-  // ---- byte_mem: byte-addressed ----
+  // ---- async_mem_nm: byte-addressed, 1R1W ----
   Wire<8> braddr(0);
   Wire<32> brdata(0);
+  Wire<1> bren(1);
   Wire<1> bwvalid(0);
   Wire<8> bwaddr(0);
   Wire<32> bwdata(0);
   Wire<4> bwstrb(0);
+  const Wire<1> *bm_rens[] = {&bren};
+  const Wire<8> *bm_ras[] = {&braddr};
+  Wire<32> *bm_rds[] = {&brdata};
+  const Wire<1> *bm_wvs[] = {&bwvalid};
+  const Wire<8> *bm_was[] = {&bwaddr};
+  const Wire<32> *bm_wds[] = {&bwdata};
+  const Wire<4> *bm_wss[] = {&bwstrb};
+  static const std::uint8_t bm_init[64] = {0x78, 0x56, 0x34, 0x12};
 
-  pycByteMem<8, 32, 64> bm(clk, braddr, brdata, bwvalid, bwaddr, bwdata, bwstrb);
+  pycAsyncMemNM<8, 32, 64, 1, 1> bm(clk, bm_rens, bm_ras, bm_rds, bm_wvs, bm_was, bm_wds, bm_wss, bm_init);
   bm.mem_watch(0, 63);
 
   // Force a read recompute after enabling watch.
-  braddr = Wire<8>(4);
+  braddr = Wire<8>(0);
   bm.eval();
+  if (brdata.value() != 0x12345678u) {
+    std::cerr << "async_mem_nm init was not visible at time 0\n";
+    return 5;
+  }
 
   // Write at byte address 0 (4 bytes).
   bwvalid = Wire<1>(1);
@@ -1141,21 +1154,21 @@ int main() {
 
   const bool has_byte_read = [&]() {
     for (const auto &ev : bm.mem_watch_events()) {
-      if (ev.kind == pycByteMem<8, 32, 64>::MemWatchEvent::Kind::Read)
+      if (ev.kind == pycAsyncMemNM<8, 32, 64, 1, 1>::MemWatchEvent::Kind::Read)
         return true;
     }
     return false;
   }();
   const bool has_byte_write = [&]() {
     for (const auto &ev : bm.mem_watch_events()) {
-      if (ev.kind == pycByteMem<8, 32, 64>::MemWatchEvent::Kind::Write)
+      if (ev.kind == pycAsyncMemNM<8, 32, 64, 1, 1>::MemWatchEvent::Kind::Write)
         return true;
     }
     return false;
   }();
   if (!has_byte_read || !has_byte_write) {
-    std::cerr << "missing byte_mem watch events (read/write)\n";
-    return 5;
+    std::cerr << "missing async_mem_nm watch events (read/write)\n";
+    return 6;
   }
 
   std::cout << "ok: mem observability\n";

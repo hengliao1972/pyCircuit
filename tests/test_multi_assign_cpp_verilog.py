@@ -236,21 +236,27 @@ def test_multi_assign_emit_has_single_next_driver(tmp_path: Path) -> None:
 
     comb_body = "\n".join(_body_after(m.end()) for m in comb_sigs)
 
-    # C++ variables are named by the emitter, not by `pyc.name`: since
-    # --observe-named=demand, undemanded names (compiler-inserted `*_next`
-    # temporaries among them) fall back to op-based identifiers. Resolve the
-    # probe-path -> C++ variable mapping from the registration calls instead.
-    probe_vars = dict(re.findall(r'reg_path\("([^"]+)"\),\s*&(\w+)\)', cpp))
-    next_probes = {p: v for p, v in probe_vars.items() if p.endswith("__next")}
-    assert next_probes, f"no next probes registered: {sorted(probe_vars)[:5]}..."
-    obs_var = next_probes.get(obs_v)
-    assert obs_var, f"{obs_v} not registered as a probe: {sorted(next_probes)[:5]}..."
+    # Undeclared names are dropped (observation demand), so there are no
+    # `*_next` probes to key off: resolve the observable member ->
+    # committed reg-loop lane wire (publish in eval()) -> qNext wire
+    # (add_lanes) and count comb-body drivers of the qNext wire.
+    hpp_files = list((out_dir / "device").rglob("*.hpp"))
+    hpp = "\n".join(fh.read_text(encoding="utf-8") for fh in hpp_files)
+    obs_member = f"fifo_{OBS_SLOT}"
+    publish = re.search(rf"\b{obs_member}\s*!=\s*(\w+)\s*\)", cpp)
+    assert publish, f"no publish of {obs_member} in eval()"
+    lane = re.search(
+        r"\{" + re.escape(publish.group(1)) + r"\.data\(\),\s*(\w+)\.data\(\)", hpp
+    )
+    assert lane, f"no reg-loop lane for committed {publish.group(1)}"
+    obs_var = lane.group(1)
 
     c_counts = _next_assign_counts(comb_body, pattern=rf"\b({re.escape(obs_var)})\s*=")
-    assert c_counts.get(obs_var) == 1, f"C++ eval_comb_pass writes to {obs_v} ({obs_var}): {c_counts}"
-    for probe, var in sorted(next_probes.items()):
-        n = len(re.findall(rf"\b{re.escape(var)}\s*=", comb_body))
-        assert n == 1, f"C++ {n} drivers for {probe} ({var}) in eval_comb_pass"
+    assert c_counts.get(obs_var) == 1, f"C++ comb drivers for {obs_v} ({obs_var}): {c_counts}"
+    for m_lane in re.finditer(r"\{(\w+)\.data\(\),\s*(\w+)\.data\(\)", hpp):
+        qnext = m_lane.group(2)
+        n = len(re.findall(rf"\b{re.escape(qnext)}\s*=", comb_body))
+        assert n == 1, f"C++ {n} drivers for reg-loop qNext {qnext} in eval_comb"
 
 
 def test_multi_assign_cpp_and_verilog_match_spec(tmp_path: Path) -> None:

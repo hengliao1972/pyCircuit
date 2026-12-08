@@ -80,8 +80,8 @@ public:
         memBits = satAddMul(memBits, hardwareBitCount(dataTy), depthAttr(op));
       };
 
-      if (auto m = dyn_cast<pyc::ByteMemOp>(op)) {
-        addMem(m.getRdata().getType());
+      if (auto m = dyn_cast<pyc::AsyncMemNMOp>(op)) {
+        addMem(m.getRdatas()[0].getType());
         return;
       }
       if (auto m = dyn_cast<pyc::SyncMemNMOp>(op)) {

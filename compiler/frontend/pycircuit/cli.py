@@ -186,12 +186,18 @@ def _compile_to_design(build: Any, *, top_name: str, jit_params: dict[str, objec
         from .v5 import _make_compiled_module, compile_cycle_aware
 
         circuit = compile_cycle_aware(build, name=top_name, eager=True, hierarchical=True, **jit_params)
+        # External black-box declarations registered on the circuit (pycircuit.ext).
+        ext_decls = getattr(circuit, "_ext_module_decls", None)
         existing = getattr(circuit, "_v5_design", None)
         if isinstance(existing, Design):
+            if ext_decls:
+                existing._ext_module_decls = ext_decls
             return existing
         cm = _make_compiled_module(build, circuit, top_name)
         design = Design(top=top_name)
         design.add(cm)
+        if ext_decls:
+            design._ext_module_decls = ext_decls
         return design
     try:
         design_obj = compile(build, name=top_name, **jit_params)
@@ -2523,8 +2529,6 @@ def _cmd_build(args: argparse.Namespace) -> int:
                 f"--cpp-shard-threshold-bytes={args.cpp_shard_threshold_bytes}",
                 "--probe-plan",
                 str(probe_plan_path),
-                "--observe-named",
-                "demand",
                 *trace_codegen_args,
                 f"--logic-depth={logic_depth}",
             ]
@@ -2592,10 +2596,14 @@ def _cmd_build(args: argparse.Namespace) -> int:
 
     if eda_flow != "none":
         from .eda import EdaError, run_eda_flow
+        from .ext import discover_ext_sources
 
         generated_verilog = sorted(
             path for path in device_v_root.rglob("*.v") if path.is_file()
         )
+        # External-module user Verilog (pycircuit.ext) joins the generated sources.
+        _, _, ext_verilog, _ = discover_ext_sources([src.parent])
+        generated_verilog.extend(ext_verilog)
         try:
             eda_result = run_eda_flow(
                 eda_flow,
@@ -2659,6 +2667,16 @@ def _cmd_build(args: argparse.Namespace) -> int:
             "cxx_standard": "c++17",
             "profile": str(args.profile),
         }
+        # External-module user sources (pycircuit.ext): link [backends.cpp] files
+        # and add the user header directories to the include path.
+        from .ext import discover_ext_sources
+
+        ext_sources, ext_header_dirs, _, _ = discover_ext_sources([src.parent])
+        if ext_sources:
+            build_manifest["ext_sources"] = [str(p) for p in ext_sources]
+        for d in ext_header_dirs:
+            if str(d) not in include_dirs:
+                include_dirs.append(str(d))
         if args.cpp_pch:
             # Collect device hpp headers flagged for PCH across all module manifests.
             seen: set[str] = set()
@@ -2729,6 +2747,8 @@ def _cmd_build(args: argparse.Namespace) -> int:
         assert tb_name is not None and tb_sv_out is not None
         if not tb_sv_out.is_file():
             raise SystemExit(f"build(verilator): missing generated TB SV source: {tb_sv_out}")
+        from .ext import discover_ext_sources
+
         prim_file: Path | None = None
         verilog_module_sources: list[str] = []
         for p in sorted(device_v_root.rglob("*.v")):
@@ -2741,13 +2761,16 @@ def _cmd_build(args: argparse.Namespace) -> int:
             verilog_module_sources.append(str(p))
         if not verilog_module_sources:
             raise SystemExit("build(verilator): no generated Verilog sources found")
+        # External-module user Verilog (pycircuit.ext) joins the generated sources.
+        _, _, ext_verilog, ext_verilog_dirs = discover_ext_sources([src.parent])
+        verilog_module_sources.extend(str(p) for p in ext_verilog)
         verilog_sources = ([str(prim_file)] if prim_file is not None else []) + verilog_module_sources
         verilog_manifest = {
             "version": 1,
             "top": tb_name,
             "tb_sv": str(tb_sv_out),
             "sources": verilog_sources,
-            "include_dirs": [str(device_v_root)],
+            "include_dirs": [str(device_v_root), *[str(d) for d in ext_verilog_dirs]],
         }
         sim_manifest = out_dir / "verilator_manifest.json"
         _save_json(sim_manifest, verilog_manifest)

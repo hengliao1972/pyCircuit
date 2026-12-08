@@ -1,7 +1,7 @@
 // Verifies the shared component protocol: every simulated leaf derives from
 // BaseElement, reports changes as a change_mask_t, and exposes the same
 // two-phase update shape used by generated models.
-#include "pyc_byte_mem.hpp"
+#include "pyc_async_mem.hpp"
 #include "pyc_cdc_sync.hpp"
 #include "pyc_component.hpp"
 #include "pyc_primitives.hpp"
@@ -21,14 +21,14 @@ static_assert(std::is_base_of_v<BaseElement, pycReg<8>>);
 static_assert(std::is_base_of_v<BaseElement, pycDelayLine<8, 2>>);
 static_assert(std::is_base_of_v<BaseElement, pycCdcSync<8, 2>>);
 static_assert(std::is_base_of_v<BaseElement, pycFifo<8, 2>>);
-static_assert(std::is_base_of_v<BaseElement, pycByteMem<4, 8, 16>>);
+static_assert(std::is_base_of_v<BaseElement, pycAsyncMemNM<4, 8, 16, 1, 1>>);
 static_assert(std::is_base_of_v<BaseElement, pycSyncMemNM<4, 8, 16, 1, 1>>);
 
 static_assert(std::is_same_v<decltype(std::declval<pycReg<8> &>().tick_commit()), mask_t>);
 static_assert(std::is_same_v<decltype(std::declval<pycDelayLine<8, 2> &>().tick_commit()), mask_t>);
 static_assert(std::is_same_v<decltype(std::declval<pycCdcSync<8, 2> &>().tick_commit()), mask_t>);
 static_assert(std::is_same_v<decltype(std::declval<pycFifo<8, 2> &>().tick_commit()), mask_t>);
-static_assert(std::is_same_v<decltype(std::declval<pycByteMem<4, 8, 16> &>().tick_commit()), mask_t>);
+static_assert(std::is_same_v<decltype(std::declval<pycAsyncMemNM<4, 8, 16, 1, 1> &>().tick_commit()), mask_t>);
 static_assert(std::is_same_v<decltype(std::declval<pycSyncMemNM<4, 8, 16, 1, 1> &>().tick_commit()), mask_t>);
 
 // The canonical entry point accepts a caller-supplied clock level, so a driver
@@ -78,13 +78,20 @@ void checkFifo() {
   assert(out_valid.toBool());
 }
 
-void checkByteMem() {
+void checkAsyncMem() {
   Wire<1> clk(0);
   Wire<4> raddr(0), waddr(0);
   Wire<8> rdata(0), wdata(0xab);
   Wire<1> wvalid(1);
   Wire<1> wstrb(1);
-  pycByteMem<4, 8, 16> mem(clk, raddr, rdata, wvalid, waddr, wdata, wstrb);
+  const Wire<1> *rens[] = {&wvalid};
+  const Wire<4> *raddrs[] = {&raddr};
+  Wire<8> *rdatas[] = {&rdata};
+  const Wire<1> *wvalids[] = {&wvalid};
+  const Wire<4> *waddrs[] = {&waddr};
+  const Wire<8> *wdatas[] = {&wdata};
+  const Wire<1> *wstrbs[] = {&wstrb};
+  pycAsyncMemNM<4, 8, 16, 1, 1> mem(clk, rens, raddrs, rdatas, wvalids, waddrs, wdatas, wstrbs);
 
   clk = Wire<1>(1);
   mem.tick_sample();
@@ -133,7 +140,7 @@ int main() {
   checkReg();
   checkEvalEquivalence();
   checkFifo();
-  checkByteMem();
+  checkAsyncMem();
   checkCdc();
   return 0;
 }

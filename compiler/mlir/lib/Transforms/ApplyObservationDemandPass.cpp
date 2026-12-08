@@ -95,7 +95,7 @@ struct ApplyObservationDemandPass
   LogicalResult
   applyToFunction(func::FuncOp function, const llvm::StringSet<> &probeFields,
                   const llvm::StringMap<llvm::StringSet<>> &traceFieldsByModule) {
-    llvm::StringSet<> demand = probeFields;
+    llvm::StringSet<> traceFields;
     llvm::StringSet<> presentBefore;
     function.walk([&](Operation *op) {
       if (auto name = op->getAttrOfType<StringAttr>("pyc.name"))
@@ -104,7 +104,7 @@ struct ApplyObservationDemandPass
     if (const auto it = traceFieldsByModule.find(function.getSymName());
         it != traceFieldsByModule.end()) {
       for (const auto &field : it->second) {
-        demand.insert(field.getKey());
+        traceFields.insert(field.getKey());
         if (!presentBefore.contains(field.getKey()))
           return function.emitError(
                      "C++ trace codegen field not found in module: ")
@@ -114,49 +114,80 @@ struct ApplyObservationDemandPass
 
     int64_t lazy = 0;
     int64_t kept = 0;
+    int64_t dropped = 0;
+    SmallVector<Operation *, 16> droppedAliases;
     auto mark = [&](Operation *op) -> LogicalResult {
       auto name = op->getAttrOfType<StringAttr>("pyc.name");
       if (!name)
         return success();
       if (isCycleBalanceGenerated(op))
         return success();
-      const bool demanded = shouldKeepStateOptimization(op) ||
-                            demand.contains(name.getValue());
-      if (demanded) {
+      const StringRef nameStr = name.getValue();
+      // Claim sources: the trace codegen plan and the probe plan select the
+      // sampled names; explicit IR attrs (debug_keep/observable/probe*/trace*)
+      // count as claims too.
+      bool probeClaimed = probeFields.contains(nameStr);
+      bool eagerClaimed = traceFields.contains(nameStr);
+      for (NamedAttribute attr : op->getAttrs()) {
+        StringRef n = attr.getName();
+        if (n.starts_with("pyc.probe"))
+          probeClaimed = true;
+        else if (n.starts_with("pyc.trace") || n == "pyc.debug_keep" ||
+                 n == "pyc.observable")
+          eagerClaimed = true;
+      }
+      // Trace sampling needs stable per-cycle storage: stay eager.
+      if (eagerClaimed) {
         op->removeAttr("pyc.observe_lazy");
         ++kept;
         return success();
       }
-      if (op->getNumResults() != 1) {
+      // Probe is a point query: the lazy read path keeps the name findable
+      // without per-cycle storage. Wide/non-scalar values stay eager (the
+      // lazy read path exposes only readU64()).
+      if (probeClaimed && op->getNumResults() == 1) {
+        const unsigned width = valueWidth(op->getResult(0));
+        if (width != 0 && width <= 64) {
+          if (auto source = findStateStorageSource(op->getResult(0))) {
+            op->setAttr("pyc.observe_lazy",
+                        BoolAttr::get(op->getContext(), true));
+            if (failed(appendLazyProbeSlice(source->storage, nameStr,
+                                            source->lsb, width,
+                                            source->tapDepth)))
+              return failure();
+            ++lazy;
+            return success();
+          }
+          auto host = findWireProbeHost(op->getResult(0));
+          if (host) {
+            op->setAttr("pyc.observe_lazy",
+                        BoolAttr::get(op->getContext(), true));
+            if (failed(appendLazyProbeWire(host->op, nameStr, width,
+                                           host->resultIndex)))
+              return failure();
+            ++lazy;
+            return success();
+          }
+        }
+        op->removeAttr("pyc.observe_lazy");
         ++kept;
         return success();
       }
-      const unsigned width = valueWidth(op->getResult(0));
-      // Wider-than-64b scalars also stay eager: the lazy read path exposes
-      // only Entry::readU64() (low 64 bits), which would silently truncate.
-      if (width == 0 || width > 64) {
-        ++kept;
-        return success();
+      // Unclaimed by probe/trace: drop the name marker; aliases are leafed
+      // out entirely so downstream folding sees uncut chains.
+      op->removeAttr("pyc.name");
+      op->removeAttr("pyc.observe_lazy");
+      if (auto alias = dyn_cast<pyc::AliasOp>(op)) {
+        Value target = alias.getIn();
+        while (Operation *d = target.getDefiningOp())
+          if (auto al = dyn_cast<pyc::AliasOp>(d))
+            target = al.getIn();
+          else
+            break;
+        alias.getResult().replaceAllUsesWith(target);
+        droppedAliases.push_back(alias.getOperation());
+        ++dropped;
       }
-      if (auto source = findStateStorageSource(op->getResult(0))) {
-        op->setAttr("pyc.observe_lazy", BoolAttr::get(op->getContext(), true));
-        if (failed(appendLazyProbeSlice(source->storage, name.getValue(),
-                                        source->lsb, width,
-                                        source->tapDepth)))
-          return failure();
-        ++lazy;
-        return success();
-      }
-      auto host = findWireProbeHost(op->getResult(0));
-      if (!host) {
-        ++kept;
-        return success();
-      }
-      op->setAttr("pyc.observe_lazy", BoolAttr::get(op->getContext(), true));
-      if (failed(appendLazyProbeWire(host->op, name.getValue(), width,
-                                     host->resultIndex)))
-        return failure();
-      ++lazy;
       return success();
     };
     LogicalResult status = success();
@@ -170,6 +201,9 @@ struct ApplyObservationDemandPass
 
     setI64Attr(function, "pyc.stats.observe_named_names_lazy", lazy);
     setI64Attr(function, "pyc.stats.observe_named_names_kept", kept);
+    setI64Attr(function, "pyc.stats.observe_named_names_dropped", dropped);
+    for (Operation *droppedAlias : droppedAliases)
+      droppedAlias->erase();
     return success();
   }
 };

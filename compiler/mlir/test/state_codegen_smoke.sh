@@ -49,7 +49,7 @@ trap 'rm -rf "${TMP_DIR}"' EXIT
   --check-prefix=COMB --input-file="${TMP_DIR}/observation-demand-comb.mlir"
 
 "${PYCC}" "${TEST}/observation_demand_comb_module.mlir" \
-  --emit=cpp --observe-named=demand \
+  --emit=cpp \
   -o "${TMP_DIR}/observation-demand-comb.hpp" \
   2>"${TMP_DIR}/observation-demand-comb.stderr"
 if grep -qE 'ready_state[[:space:]]*=|ready_alias[[:space:]]*=' \
@@ -57,11 +57,11 @@ if grep -qE 'ready_state[[:space:]]*=|ready_alias[[:space:]]*=' \
   echo "fail: demand mode still assigned undeclared combinational names" >&2
   exit 1
 fi
-if ! grep -q 'addWire<8>(reg_path("ready_state")' \
+if grep -q 'reg_path("ready_state")' \
   "${TMP_DIR}/observation-demand-comb.hpp" ||
-   ! grep -q 'addWire<8>(reg_path("ready_alias")' \
+   grep -q 'reg_path("ready_alias")' \
   "${TMP_DIR}/observation-demand-comb.hpp"; then
-  echo "fail: demand mode missing lazy combinational addWire lookups" >&2
+  echo "fail: dropped names still registered as probes" >&2
   exit 1
 fi
 "${CXX:-c++}" -std=c++17 -O2 -I"${ROOT}/runtime" \

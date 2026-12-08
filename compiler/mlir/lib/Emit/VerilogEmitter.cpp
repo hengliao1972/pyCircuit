@@ -2,6 +2,7 @@
 
 #include "pyc/Dialect/PYC/PYCOps.h"
 #include "pyc/Dialect/PYC/PYCTypes.h"
+#include "pyc/Dialect/PYC/MemInitAttr.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -135,26 +136,18 @@ struct NameTable {
   }
 };
 
+static std::string portNameFromAttrs(std::optional<ArrayAttr> names, unsigned idx,
+                                     llvm::StringRef fallback) {
+  if (names && *names && idx < names->size())
+    if (auto s = dyn_cast<StringAttr>((*names)[idx]))
+      return sanitizeId(s.getValue());
+  return std::string(fallback) + std::to_string(idx);
+}
+
 static std::string getPortName(func::FuncOp f, unsigned idx, bool isResult) {
-  std::string raw;
-  if (!isResult) {
-    if (auto names = f->getAttrOfType<ArrayAttr>("arg_names")) {
-      if (idx < names.size())
-        if (auto s = dyn_cast<StringAttr>(names[idx]))
-          raw = s.getValue().str();
-    }
-    if (raw.empty())
-      raw = "arg" + std::to_string(idx);
-    return sanitizeId(raw);
-  }
-  if (auto names = f->getAttrOfType<ArrayAttr>("result_names")) {
-    if (idx < names.size())
-      if (auto s = dyn_cast<StringAttr>(names[idx]))
-        raw = s.getValue().str();
-  }
-  if (raw.empty())
-    raw = "out" + std::to_string(idx);
-  return sanitizeId(raw);
+  return isResult
+             ? portNameFromAttrs(f->getAttrOfType<ArrayAttr>("result_names"), idx, "out")
+             : portNameFromAttrs(f->getAttrOfType<ArrayAttr>("arg_names"), idx, "arg");
 }
 
 static void computeUniquePortNames(func::FuncOp f, std::vector<std::string> &inNames, std::vector<std::string> &outNames) {
@@ -173,6 +166,22 @@ static void computeUniquePortNames(func::FuncOp f, std::vector<std::string> &inN
   for (unsigned i = 0; i < numResults; ++i) {
     outNames.push_back(nt.unique(getPortName(f, i, /*isResult=*/true)));
   }
+}
+
+// External-module ports carry their names in the ext symbol (the callee has no body).
+static void computeUniqueExtPortNames(pyc::ExtModuleOp ext,
+                                      std::vector<std::string> &inNames,
+                                      std::vector<std::string> &outNames) {
+  NameTable nt;
+  inNames.clear();
+  outNames.clear();
+  auto ft = ext.getFunctionType();
+  auto argNames = ext.getArgNames();
+  auto resultNames = ext.getResultNames();
+  for (unsigned i = 0; i < ft.getNumInputs(); ++i)
+    inNames.push_back(nt.unique(portNameFromAttrs(argNames, i, "arg")));
+  for (unsigned i = 0; i < ft.getNumResults(); ++i)
+    outNames.push_back(nt.unique(portNameFromAttrs(resultNames, i, "out")));
 }
 
 // Emit a single combinational assignment for the common scalar/elementwise op
@@ -447,10 +456,10 @@ struct NetDecl {
 static std::string opSortKey(Operation *op, NameTable &nt) {
   if (auto a = dyn_cast<pyc::AssignOp>(op))
     return nt.get(a.getDst());
-  if (auto mem = dyn_cast<pyc::ByteMemOp>(op)) {
+  if (auto mem = dyn_cast<pyc::AsyncMemNMOp>(op)) {
     if (auto nameAttr = mem->getAttrOfType<StringAttr>("name"))
       return sanitizeId(nameAttr.getValue());
-    return nt.get(mem.getRdata());
+    return mem.getRdatas().empty() ? "" : nt.get(*mem.getRdatas().begin());
   }
   if (auto mem = dyn_cast<pyc::SyncMemNMOp>(op)) {
     if (auto nameAttr = mem->getAttrOfType<StringAttr>("name"))
@@ -686,7 +695,7 @@ static LogicalResult emitFunc(func::FuncOp f, raw_ostream &os, const VerilogEmit
         instOps.push_back(&op);
         continue;
       }
-      if (isa<pyc::RegOp, pyc::FifoOp, pyc::ByteMemOp>(op)) {
+      if (isa<pyc::RegOp, pyc::FifoOp, pyc::AsyncMemNMOp>(op)) {
         seqInstOps.push_back(&op);
         continue;
       }
@@ -756,13 +765,21 @@ static LogicalResult emitFunc(func::FuncOp f, raw_ostream &os, const VerilogEmit
       auto calleeAttr = op->getAttrOfType<FlatSymbolRefAttr>("callee");
       if (!calleeAttr)
         return inst.emitError("missing required FlatSymbolRefAttr `callee`");
-      auto callee = mod.lookupSymbol<func::FuncOp>(calleeAttr.getValue());
-      if (!callee)
-        return inst.emitError("callee symbol not found: ") << calleeAttr.getValue();
+      // A callee is either a func.func or an opaque pyc.ext_module boundary.
+      auto ext = mod.lookupSymbol<pyc::ExtModuleOp>(calleeAttr.getValue());
+      func::FuncOp callee;
+      if (!ext) {
+        callee = mod.lookupSymbol<func::FuncOp>(calleeAttr.getValue());
+        if (!callee)
+          return inst.emitError("callee symbol not found: ") << calleeAttr.getValue();
+      }
 
       std::vector<std::string> inPorts;
       std::vector<std::string> outPorts;
-      computeUniquePortNames(callee, inPorts, outPorts);
+      if (ext)
+        computeUniqueExtPortNames(ext, inPorts, outPorts);
+      else
+        computeUniquePortNames(callee, inPorts, outPorts);
       if (inPorts.size() != inst.getNumOperands())
         return inst.emitError("operand count does not match callee signature");
       if (outPorts.size() != inst.getNumResults())
@@ -773,7 +790,7 @@ static LogicalResult emitFunc(func::FuncOp f, raw_ostream &os, const VerilogEmit
         instName = sanitizeId(nameAttr.getValue());
       if (auto shortAttr = op->getAttrOfType<StringAttr>("short_name"))
         instName = sanitizeId(shortAttr.getValue());
-      instName = nt.unique(instName);
+      instName = nt.unique(instName + "__inst");
 
       std::vector<std::string> inConn;
       std::vector<std::string> outConn;
@@ -785,7 +802,14 @@ static LogicalResult emitFunc(func::FuncOp f, raw_ostream &os, const VerilogEmit
       for (unsigned i = 0; i < outPorts.size(); ++i)
         outConn.push_back(nt.get(inst.getResult(i)));
 
-      os << callee.getSymName() << " " << instName << " (\n";
+      // External modules instantiate the user's Verilog top (default: symbol).
+      llvm::StringRef moduleName;
+      if (ext)
+        moduleName = ext.getVerilogTop() ? llvm::StringRef(*ext.getVerilogTop())
+                                         : llvm::StringRef(ext.getSymName());
+      else
+        moduleName = callee.getSymName();
+      os << moduleName << " " << instName << " (\n";
       unsigned totalPorts = static_cast<unsigned>(inPorts.size() + outPorts.size());
       unsigned emitted = 0;
 
@@ -862,30 +886,58 @@ static LogicalResult emitFunc(func::FuncOp f, raw_ostream &os, const VerilogEmit
         os << ");\n";
         continue;
       }
-      if (auto mem = dyn_cast<pyc::ByteMemOp>(op)) {
-        auto addrTy = dyn_cast<IntegerType>(mem.getRaddr().getType());
-        auto dataTy = dyn_cast<IntegerType>(mem.getRdata().getType());
+      // Pack port groups LSB-first (port k = bits [k*W +: W]); the
+      // concatenation lists the high index first.
+      auto pack = [&](auto range) {
+        std::string cat;
+        for (auto v : llvm::reverse(range)) {
+          if (!cat.empty())
+            cat += ", ";
+          cat += nt.get(v);
+        }
+        return "{" + cat + "}";
+      };
+      auto appendInitParams = [&](Operation *memOp) {
+        auto initAttr = memOp->getAttrOfType<StringAttr>("init");
+        if (!initAttr)
+          return;
+        auto bytes = decodeMemInitBytes(initAttr.getValue());
+        if (!bytes || bytes->empty())
+          return;
+        os << ", .INIT_LEN(" << bytes->size() << "), .INIT_DATA("
+           << bytes->size() * 8 << "'h"
+           << reverseHexBytePairs(initAttr.getValue()) << ")";
+      };
+      if (auto mem = dyn_cast<pyc::AsyncMemNMOp>(op)) {
+        auto addrTy = dyn_cast<IntegerType>(mem.getRaddrs()[0].getType());
+        auto dataTy = dyn_cast<IntegerType>(mem.getRdatas()[0].getType());
         if (!addrTy || !dataTy)
-          return mem.emitError("verilog emitter only supports integer byte_mem types");
+          return mem.emitError("verilog emitter only supports integer async_mem_nm types");
 
         auto depthAttr = mem->getAttrOfType<IntegerAttr>("depth");
         if (!depthAttr)
           return mem.emitError("missing integer attribute `depth`");
         auto depth = depthAttr.getValue().getZExtValue();
+        unsigned rp = mem.getRens().size();
+        unsigned wp = mem.getWvalids().size();
 
-        std::string inst = nt.get(mem.getRdata()) + "_inst";
+        std::string inst = nt.get(mem.getRdatas()[0]) + "_inst";
         if (auto nameAttr = mem->getAttrOfType<StringAttr>("name"))
           inst = sanitizeId(nameAttr.getValue());
 
-        os << "pyc_byte_mem #(.ADDR_WIDTH(" << addrTy.getWidth() << "), .DATA_WIDTH(" << dataTy.getWidth() << "), .DEPTH("
-           << depth << ")) " << inst << " (\n";
+        os << "pyc_async_mem_nm #(.ADDR_WIDTH(" << addrTy.getWidth()
+           << "), .DATA_WIDTH(" << dataTy.getWidth() << "), .DEPTH(" << depth
+           << "), .R_PORTS(" << rp << "), .W_PORTS(" << wp << ")";
+        appendInitParams(op);
+        os << ") " << inst << " (\n";
         os << "  .clk(" << nt.get(mem.getClk()) << "),\n";
-        os << "  .raddr(" << nt.get(mem.getRaddr()) << "),\n";
-        os << "  .rdata(" << nt.get(mem.getRdata()) << "),\n";
-        os << "  .wvalid(" << nt.get(mem.getWvalid()) << "),\n";
-        os << "  .waddr(" << nt.get(mem.getWaddr()) << "),\n";
-        os << "  .wdata(" << nt.get(mem.getWdata()) << "),\n";
-        os << "  .wstrb(" << nt.get(mem.getWstrb()) << ")\n";
+        os << "  .rens(" << pack(mem.getRens()) << "),\n";
+        os << "  .raddrs(" << pack(mem.getRaddrs()) << "),\n";
+        os << "  .rdatas(" << pack(mem.getRdatas()) << "),\n";
+        os << "  .wvalids(" << pack(mem.getWvalids()) << "),\n";
+        os << "  .waddrs(" << pack(mem.getWaddrs()) << "),\n";
+        os << "  .wdatas(" << pack(mem.getWdatas()) << "),\n";
+        os << "  .wstrbs(" << pack(mem.getWstrbs()) << ")\n";
         os << ");\n";
         continue;
       }
@@ -903,21 +955,12 @@ static LogicalResult emitFunc(func::FuncOp f, raw_ostream &os, const VerilogEmit
         std::string inst = nt.get(mem.getRdatas()[0]);
         if (auto nameAttr = mem->getAttrOfType<StringAttr>("name"))
           inst = sanitizeId(nameAttr.getValue());
-        // Pack port groups LSB-first (port k = bits [k*W +: W]); the
-        // concatenation lists the high index first.
-        auto pack = [&](auto range) {
-          std::string cat;
-          for (auto v : llvm::reverse(range)) {
-            if (!cat.empty())
-              cat += ", ";
-            cat += nt.get(v);
-          }
-          return "{" + cat + "}";
-        };
         os << "pyc_sync_mem_nm #(.ADDR_WIDTH(" << addrTy.getWidth()
            << "), .DATA_WIDTH(" << dataTy.getWidth() << "), .DEPTH(" << depth
            << "), .R_PORTS(" << rp << "), .W_PORTS(" << wp << "), .READ_MODE("
-           << (mem.getReadMode() == "old" ? 1 : 0) << ")) " << inst << " (\n";
+           << (mem.getReadMode() == "old" ? 1 : 0) << ")";
+        appendInitParams(op);
+        os << ") " << inst << " (\n";
         os << "  .clk(" << nt.get(mem.getClk()) << "),\n";
         os << "  .rens(" << pack(mem.getRens()) << "),\n";
         os << "  .raddrs(" << pack(mem.getRaddrs()) << "),\n";
@@ -993,7 +1036,7 @@ LogicalResult emitVerilog(ModuleOp module, llvm::raw_ostream &os, const VerilogE
   if (opts.includePrimitives) {
     os << "`include \"pyc_reg.v\"\n";
     os << "`include \"pyc_fifo.v\"\n\n";
-    os << "`include \"pyc_byte_mem.v\"\n\n";
+    os << "`include \"pyc_async_mem_nm.v\"\n\n";
     os << "`include \"pyc_sync_mem_nm.v\"\n";
     os << "`include \"pyc_async_fifo.v\"\n";
     os << "`include \"pyc_cdc_sync.v\"\n\n";

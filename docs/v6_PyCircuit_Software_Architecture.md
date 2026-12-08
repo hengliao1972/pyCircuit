@@ -107,7 +107,7 @@ pyCircuit/
 
 ### 3.2 hw.py — 硬件对象模型
 
-- **`Circuit`**（继承 `dsl.Module`）：端口（`input`/`output`/`const`，支持 `shape=` 向量端口）、可赋值 wire、寄存器（`out`/`reg_wire`/`backedge_reg`）、原语（`fifo`/`byte_mem`/`sync_mem`/`sync_mem_dp`/`async_fifo`/`cdc_sync`/`rv_queue`）、层次实例化（`instance`/`array`）、命名作用域（`scope`）。
+- **`Circuit`**（继承 `dsl.Module`）：端口（`input`/`output`/`const`，支持 `shape=` 向量端口）、可赋值 wire、寄存器（`out`/`reg_wire`/`backedge_reg`）、原语（`fifo`/`async_mem_nm`/`async_mem`/`sync_mem`/`sync_mem_dp`/`async_fifo`/`cdc_sync`/`rv_queue`）、层次实例化（`instance`/`array`）、命名作用域（`scope`）。
 - **`Wire[DT]`**：统一信号句柄，泛型参数 `DT` 绑定 `Data` 类型层级（`Bits` / `Vector` / `Clock` / `Reset`，定义在 `data.py`）。标量是 `Wire[Bits]`、向量是 `Wire[Vector[...]]`，共享全部运算符（`+ - * & \| ^ ~ == != < >` 等），逐 lane 并行、标量自动广播。向量形态额外提供归约（`reduce_or`/`reduce_and`/`reduce_sum`）、`broadcast`、`priority_mux`、`cat`、`v[i]`。禁止作 Python bool。
 - **`Reg`**：q/next/en 三元组，`set(value, when=...)` 驱动。
 
@@ -167,7 +167,7 @@ pyCircuit/
 | `pyc.wire` / `pyc.assign` | 组合线占位 / 驱动 |
 | `pyc.reg` | `(clk, rst, en, next, init) → q` 时钟寄存器 |
 | `pyc.fifo` | 单时钟 ready/valid FIFO（attr `depth`） |
-| `pyc.byte_mem` | 异步读同步写字节存储 |
+| `pyc.async_mem_nm` | 组合读同步写字节存储（N 读 × M 写；可选 `init`） |
 | `pyc.sync_mem_nm` | 同步 N 读 × M 写（attr `depth`/`read_mode`；1R1W 与 2R1W 为其特例） |
 | `pyc.async_fifo` | 双时钟 FIFO |
 | `pyc.cdc_sync` | 多级同步器（attr `stages`） |
@@ -285,7 +285,7 @@ endmodule
 |----|------|
 | `pyc.reg` | `pyc_reg #(.WIDTH)` |
 | `pyc.fifo` | `pyc_fifo #(.WIDTH,.DEPTH)` |
-| `pyc.byte_mem` / `sync_mem_nm` | `pyc_byte_mem` / `pyc_sync_mem_nm #(.ADDR_WIDTH,.DATA_WIDTH,.DEPTH,.R_PORTS,.W_PORTS,.READ_MODE)` |
+| `pyc.async_mem_nm` / `sync_mem_nm` | `pyc_async_mem_nm #(.ADDR_WIDTH,.DATA_WIDTH,.DEPTH,.R_PORTS,.W_PORTS,.INIT_LEN,.INIT_DATA)` / `pyc_sync_mem_nm #(.ADDR_WIDTH,.DATA_WIDTH,.DEPTH,.R_PORTS,.W_PORTS,.READ_MODE,.INIT_LEN,.INIT_DATA)` |
 | `pyc.async_fifo` / `cdc_sync` | `pyc_async_fifo` / `pyc_cdc_sync #(.WIDTH,.STAGES)` |
 
 ### 向量端口
@@ -344,7 +344,7 @@ endmodule
 | `pyc_linxtrace.hpp` / `pyc_konata.hpp` | 处理器流水线可视化 trace |
 | `pyc_probe_registry.hpp` | `ProbeRegistry`：以 xxHash64(规范路径) 为 id 的信号探针表；`findByPath/findByGlob/findByKind`；长实例路径压缩 |
 | `pyc_tb_sidecar.hpp` / `pyc_tb_sidecar_runtime.hpp` | Sidecar 容器加载与 runner 调度结构（§9） |
-| `pyc_sim.hpp` / `pyc_sync_mem.hpp` / `pyc_clock.hpp` / `pyc_ops.hpp` | 原语模型与公共设施 |
+| `pyc_sim.hpp` / `pyc_async_mem.hpp` / `pyc_sync_mem.hpp` / `pyc_clock.hpp` / `pyc_ops.hpp` | 原语模型与公共设施 |
 
 运行时环境变量：`PYC_SIM_STATS`（打印实例/缓存命中统计）、`PYC_SIM_STATS_PATH`、`PYC_SIM_FAST`。
 

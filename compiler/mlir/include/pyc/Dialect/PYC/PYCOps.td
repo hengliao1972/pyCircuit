@@ -8,6 +8,7 @@ include "mlir/IR/OpBase.td"
 include "mlir/IR/CommonAttrConstraints.td"
 include "mlir/Interfaces/SideEffectInterfaces.td"
 include "mlir/Interfaces/InferTypeOpInterface.td"
+include "mlir/IR/SymbolInterfaces.td"
 include "pyc/Dialect/PYC/PYCTypes.td"
 
 class PYC_Op<string mnemonic, list<Trait> traits = []> :
@@ -359,19 +360,18 @@ def PYC_FifoOp : PYC_Op<"fifo", [MemoryEffects<[MemRead, MemWrite]>, AllTypesMat
   let assemblyFormat = "$clk `,` $rst `,` $in_valid `,` $in_data `,` $out_ready attr-dict `:` type($in_data)";
 }
 
-def PYC_ByteMemOp : PYC_Op<"byte_mem", [MemoryEffects<[MemRead, MemWrite]>,
-                                       AllTypesMatch<["raddr", "waddr"]>,
-                                       AllTypesMatch<["wdata", "rdata"]>]> {
-  let summary = "Byte-addressed memory (async read, sync write, prototype)";
-  let arguments = (ins PYC_ClockType:$clk,
-                       AnyInteger:$raddr,
-                       I1:$wvalid,
-                       AnyInteger:$waddr,
-                       AnyInteger:$wdata,
-                       AnyInteger:$wstrb);
-  let results = (outs AnyInteger:$rdata);
+def PYC_AsyncMemNMOp : PYC_Op<"async_mem_nm", [MemoryEffects<[MemRead, MemWrite]>, AttrSizedOperandSegments]> {
+  let summary = "Byte-addressed N-read x M-write memory (combinational read, synchronous write; higher write index wins same-address conflicts; reads see pre-write data)";
+  let arguments = (ins Variadic<I1>:$rens,
+                        Variadic<AnyInteger>:$raddrs,
+                        Variadic<I1>:$wvalids,
+                        Variadic<AnyInteger>:$waddrs,
+                        Variadic<AnyInteger>:$wdatas,
+                        Variadic<AnyInteger>:$wstrbs,
+                        PYC_ClockType:$clk,
+                        OptionalAttr<StrAttr>:$init);
+  let results = (outs Variadic<AnyInteger>:$rdatas);
   let hasVerifier = 1;
-  let assemblyFormat = "$clk `,` $raddr `,` $wvalid `,` $waddr `,` $wdata `,` $wstrb attr-dict `:` type($raddr) `,` type($rdata) `,` type($wstrb)";
 }
 
 def PYC_SyncMemNMOp : PYC_Op<"sync_mem_nm", [MemoryEffects<[MemRead, MemWrite]>, AttrSizedOperandSegments]> {
@@ -383,7 +383,8 @@ def PYC_SyncMemNMOp : PYC_Op<"sync_mem_nm", [MemoryEffects<[MemRead, MemWrite]>,
                         Variadic<AnyInteger>:$wdatas,
                         Variadic<AnyInteger>:$wstrbs,
                         PYC_ClockType:$clk,
-                        DefaultValuedStrAttr<StrAttr, "forward">:$read_mode);
+                        DefaultValuedStrAttr<StrAttr, "forward">:$read_mode,
+                        OptionalAttr<StrAttr>:$init);
   let results = (outs Variadic<AnyInteger>:$rdatas);
   let hasVerifier = 1;
 }
@@ -408,6 +409,20 @@ def PYC_CdcSyncOp : PYC_Op<"cdc_sync", [MemoryEffects<[MemRead, MemWrite]>, AllT
   let results = (outs AnyInteger:$out);
   let hasVerifier = 1;
   let assemblyFormat = "$clk `,` $rst `,` $in attr-dict `:` type($out)";
+}
+
+// External black-box module declaration (docs/external-modules.md): the symbol
+// has no body; its semantics live in user backend artifacts. InstanceOp may
+// reference it, and analyses stop at that boundary instead of traversing.
+def PYC_ExtModuleOp : PYC_Op<"ext_module", [Symbol]> {
+  let summary = "External black-box module declaration";
+  let arguments = (ins SymbolNameAttr:$sym_name,
+                      TypeAttrOf<FunctionType>:$function_type,
+                      OptionalAttr<StrAttr>:$verilog_top,
+                      OptionalAttr<ArrayAttr>:$arg_names,
+                      OptionalAttr<ArrayAttr>:$result_names);
+  let hasVerifier = 1;
+  let assemblyFormat = "$sym_name attr-dict `:` $function_type";
 }
 
 def PYC_InstanceOp : PYC_Op<"instance", []> {

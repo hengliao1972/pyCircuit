@@ -13,6 +13,33 @@ if TYPE_CHECKING:
     from .hw import Module, Reg, Wire
 
 _IDENT_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+
+
+def _mem_init_hex(init: object, *, nbytes: int, what: str) -> str | None:
+    """Encode optional static memory contents as address-ordered hex bytes."""
+    if init is None:
+        return None
+    if isinstance(init, str):
+        text = init.strip()
+        if text[:2].lower() == "0x":
+            text = text[2:]
+        if len(text) != nbytes * 2 or re.fullmatch(r"[0-9a-fA-F]+", text) is None:
+            raise ValueError(
+                f"{what} init must be {nbytes} bytes of hex ({nbytes * 2} chars)"
+            )
+        return text.lower()
+    if isinstance(init, (bytes, bytearray, memoryview)):
+        raw = bytes(init)
+        if len(raw) != nbytes:
+            raise ValueError(f"{what} init must be {nbytes} bytes (got {len(raw)})")
+        return raw.hex()
+    if isinstance(init, (list, tuple)):
+        if len(init) != nbytes or any(
+            not isinstance(v, int) or isinstance(v, bool) or not 0 <= v <= 255 for v in init
+        ):
+            raise ValueError(f"{what} init list must contain {nbytes} byte values (0..255)")
+        return bytes(init).hex()
+    raise TypeError(f"{what} init must be bytes, a byte list, or a hex string")
 _REF_TOKEN_RE = re.compile(r"%[A-Za-z0-9_]+")
 
 
@@ -930,7 +957,7 @@ class Module:
         )
         return Signal(in_ready, Bits(1)), Signal(out_valid, Bits(1)), Signal(out_data, in_data.ty)
 
-    def byte_mem(
+    def async_mem(
         self,
         clk: Signal,
         raddr: Signal,
@@ -941,30 +968,103 @@ class Module:
         *,
         depth: int,
         name: str,
+        init: bytes | bytearray | list[int] | str | None = None,
     ) -> Signal:
-        """Byte-addressed memory (async read + sync write, prototype)."""
-        if not isinstance(clk.ty, Clock):
-            raise TypeError("byte_mem clk must be !pyc.clock")
-        if wvalid.ty != Bits(1):
-            raise TypeError("byte_mem wvalid must be i1")
-        if raddr.ty != waddr.ty:
-            raise TypeError("byte_mem raddr/waddr must have the same type")
-        if wdata.ty != Bits(64):
-            raise TypeError("byte_mem wdata must be Bits(64)")
-        if wstrb.ty != Bits(8):
-            raise TypeError("byte_mem wstrb must be Bits(8)")
-        if depth <= 0:
-            raise ValueError("byte_mem depth must be > 0")
-        if not isinstance(name, str) or not name.strip() or not _IDENT_RE.match(name):
-            raise ValueError("byte_mem name must match [A-Za-z_][A-Za-z0-9_]* (Decision 0025)")
+        """Byte-addressed 1R1W memory (combinational read + sync write)."""
+        return self.async_mem_nm(
+            clk,
+            [raddr],
+            [(wvalid, waddr, wdata, wstrb)],
+            depth=depth,
+            name=name,
+            init=init,
+        )[0]
 
-        tmp = self._get_next_temp_var()
-        attrs = f'{{depth = {int(depth)}, name = "{name}"}}'
-        self._emit(
-            f"{tmp} = pyc.byte_mem {clk.ref}, {raddr.ref}, {wvalid.ref}, {waddr.ref}, {wdata.ref}, {wstrb.ref} "
-            + f"{attrs} : {raddr.ty}, {wdata.ty}, {wstrb.ty}"
+    def async_mem_nm(
+        self,
+        clk: Signal,
+        read_ports: list[Signal | tuple[Signal, Signal]],
+        write_ports: list[tuple[Signal, Signal, Signal, Signal]],
+        *,
+        depth: int,
+        name: str,
+        init: bytes | bytearray | list[int] | str | None = None,
+    ) -> list[Signal]:
+        """Byte-addressed N-read x M-write memory with combinational reads.
+
+        ``read_ports`` accepts a bare ``raddr`` or a ``(ren, raddr)`` tuple;
+        ``ren`` gates the combinational output to 0 when low. ``write_ports``
+        is a list of ``(wvalid, waddr, wdata, wstrb)``; later entries win
+        same-address same-edge conflicts. Reads return the pre-write array.
+        Returns one read-data signal per read port.
+        """
+        if not isinstance(clk.ty, Clock):
+            raise TypeError("async_mem_nm clk must be !pyc.clock")
+        if not read_ports:
+            raise ValueError("async_mem_nm needs at least one read port")
+        if not write_ports:
+            raise ValueError("async_mem_nm needs at least one write port")
+        if depth <= 0:
+            raise ValueError("async_mem_nm depth must be > 0")
+        if not isinstance(name, str) or not name.strip() or not _IDENT_RE.match(name):
+            raise ValueError("async_mem_nm name must match [A-Za-z_][A-Za-z0-9_]* (Decision 0025)")
+
+        normalized: list[tuple[Signal, Signal]] = []
+        for port in read_ports:
+            if isinstance(port, tuple):
+                if len(port) != 2:
+                    raise TypeError("async_mem_nm read port must be raddr or (ren, raddr)")
+                ren, raddr = port
+            else:
+                ren, raddr = self.const(1, width=1), port
+            if ren.ty != Bits(1):
+                raise TypeError("async_mem_nm ren must be i1")
+            normalized.append((ren, raddr))
+
+        addr_ty = normalized[0][1].ty
+        data_ty = write_ports[0][2].ty
+        strb_ty = write_ports[0][3].ty
+        for _ren, raddr in normalized:
+            if raddr.ty != addr_ty:
+                raise TypeError("async_mem_nm raddrs must have the same type")
+        for wvalid, waddr, wdata, wstrb in write_ports:
+            if wvalid.ty != Bits(1):
+                raise TypeError("async_mem_nm wvalid must be i1")
+            if waddr.ty != addr_ty:
+                raise TypeError("async_mem_nm waddr must match raddr type")
+            if wdata.ty != data_ty or wstrb.ty != strb_ty:
+                raise TypeError("async_mem_nm write ports must share data/strb types")
+        data_w = int(data_ty.width)
+        if data_w % 8 != 0:
+            raise ValueError("async_mem_nm data width must be a multiple of 8")
+        if int(strb_ty.width) != data_w // 8:
+            raise ValueError("async_mem_nm wstrb width must be data_width / 8")
+
+        init_hex = _mem_init_hex(init, nbytes=int(depth), what="async_mem_nm")
+        rp, wp = len(normalized), len(write_ports)
+        outs = [self._get_next_temp_var() for _ in range(rp)]
+        operands = [ren.ref for ren, _ in normalized] + [raddr.ref for _, raddr in normalized]
+        operands += [v.ref for v, _, _, _ in write_ports]
+        operands += [a.ref for _, a, _, _ in write_ports]
+        operands += [d.ref for _, _, d, _ in write_ports]
+        operands += [t.ref for _, _, _, t in write_ports]
+        operands.append(clk.ref)
+        addr_t, data_t, strb_t = str(addr_ty), str(data_ty), str(strb_ty)
+        op_types = ["i1"] * rp + [addr_t] * rp
+        op_types += ["i1"] * wp + [addr_t] * wp + [data_t] * wp + [strb_t] * wp + ["!pyc.clock"]
+        attrs = (
+            f'{{depth = {int(depth)}, name = "{name}", rd_ports = {rp}, wr_ports = {wp}, '
+            f'operandSegmentSizes = array<i32: {rp}, {rp}, {wp}, {wp}, {wp}, {wp}, 1>'
         )
-        return Signal(ref=tmp, ty=wdata.ty)
+        if init_hex is not None:
+            attrs += f', init = "{init_hex}"'
+        attrs += "}"
+        res_ty = data_t if rp == 1 else "(" + ", ".join([data_t] * rp) + ")"
+        self._emit(
+            f"{', '.join(outs)} = \"pyc.async_mem_nm\"({', '.join(operands)}) "
+            + f"{attrs} : ({', '.join(op_types)}) -> {res_ty}"
+        )
+        return [Signal(ref=o, ty=data_ty) for o in outs]
 
     def sync_mem(
         self,
@@ -978,6 +1078,7 @@ class Module:
         *,
         depth: int,
         name: str,
+        init: bytes | bytearray | list[int] | str | None = None,
     ) -> Signal:
         """Synchronous 1R1W memory (registered read data, prototype)."""
         if not isinstance(clk.ty, Clock):
@@ -1000,6 +1101,7 @@ class Module:
             depth=depth,
             name=name,
             read_mode="old",
+            init=init,
         )[0]
 
     def sync_mem_dp(
@@ -1016,6 +1118,7 @@ class Module:
         *,
         depth: int,
         name: str,
+        init: bytes | bytearray | list[int] | str | None = None,
     ) -> tuple[Signal, Signal]:
         """Synchronous 2R1W memory (registered outputs, prototype)."""
         if not isinstance(clk.ty, Clock):
@@ -1038,6 +1141,7 @@ class Module:
             depth=depth,
             name=name,
             read_mode="old",
+            init=init,
         )
         return out0, out1
 
@@ -1050,6 +1154,7 @@ class Module:
         depth: int,
         name: str,
         read_mode: str = "forward",
+        init: bytes | bytearray | list[int] | str | None = None,
     ) -> list[Signal]:
         """Synchronous N-read x M-write memory with registered read data.
 
@@ -1090,6 +1195,11 @@ class Module:
             if wdata.ty != data_ty or wstrb.ty != strb_ty:
                 raise TypeError("sync_mem_nm write ports must share data/strb types")
 
+        init_hex = _mem_init_hex(
+            init,
+            nbytes=int(depth) * ((int(data_ty.width) + 7) // 8),
+            what="sync_mem_nm",
+        )
         rp, wp = len(read_ports), len(write_ports)
         outs = [self._get_next_temp_var() for _ in range(rp)]
         operands = [s.ref for s, _ in read_ports] + [a.ref for _, a in read_ports]
@@ -1104,8 +1214,11 @@ class Module:
         attrs = (
             f'{{depth = {int(depth)}, name = "{name}", rd_ports = {rp}, wr_ports = {wp}, '
             f'read_mode = "{read_mode}", '
-            f'operandSegmentSizes = array<i32: {rp}, {rp}, {wp}, {wp}, {wp}, {wp}, 1>}}'
+            f'operandSegmentSizes = array<i32: {rp}, {rp}, {wp}, {wp}, {wp}, {wp}, 1>'
         )
+        if init_hex is not None:
+            attrs += f', init = "{init_hex}"'
+        attrs += "}"
         res_ty = data_t if rp == 1 else "(" + ", ".join([data_t] * rp) + ")"
         self._emit(
             f"{', '.join(outs)} = \"pyc.sync_mem_nm\"({', '.join(operands)}) "

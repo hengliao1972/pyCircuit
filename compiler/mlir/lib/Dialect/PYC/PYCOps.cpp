@@ -2,6 +2,7 @@
 
 #include "pyc/Dialect/PYC/PYCDialect.h"
 #include "pyc/Dialect/PYC/PYCTypes.h"
+#include "pyc/Dialect/PYC/MemInitAttr.h"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
@@ -17,6 +18,8 @@
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/raw_ostream.h"
 
+#include <cstdint>
+#include <limits>
 #include <optional>
 
 using namespace mlir;
@@ -806,40 +809,85 @@ LogicalResult FifoOp::verify() {
   return success();
 }
 
-LogicalResult ByteMemOp::verify() {
-  auto addrTy = dyn_cast<IntegerType>(getRaddr().getType());
-  auto waddrTy = dyn_cast<IntegerType>(getWaddr().getType());
-  if (!addrTy || !waddrTy)
+static LogicalResult verifyMemInit(Operation *op, StringRef init,
+                                   std::uint64_t expectedBytes) {
+  auto bytes = decodeMemInitBytes(init);
+  if (!bytes)
+    return op->emitOpError("init must be a non-empty even-length hex string");
+  if (bytes->size() != expectedBytes)
+    return op->emitOpError("init length must be ")
+           << expectedBytes << " bytes (got " << bytes->size() << ")";
+  return success();
+}
+
+LogicalResult AsyncMemNMOp::verify() {
+  auto rdAttr = (*this)->getAttrOfType<IntegerAttr>("rd_ports");
+  auto wrAttr = (*this)->getAttrOfType<IntegerAttr>("wr_ports");
+  if (!rdAttr || !wrAttr)
+    return emitOpError("requires integer attributes `rd_ports`/`wr_ports`");
+  int64_t R = rdAttr.getValue().getSExtValue();
+  int64_t W = wrAttr.getValue().getSExtValue();
+  if (R <= 0 || R > 64)
+    return emitOpError("rd_ports must be in 1..64");
+  if (W <= 0)
+    return emitOpError("wr_ports must be > 0");
+  if ((int64_t)getRens().size() != R || (int64_t)getRaddrs().size() != R)
+    return emitOpError("rens/raddrs sizes must equal rd_ports");
+  if ((int64_t)getResultTypes().size() != R)
+    return emitOpError("result count must equal rd_ports");
+  if ((int64_t)getWvalids().size() != W || (int64_t)getWaddrs().size() != W ||
+      (int64_t)getWdatas().size() != W || (int64_t)getWstrbs().size() != W)
+    return emitOpError("write operand group sizes must equal wr_ports");
+
+  auto addrTy = dyn_cast<IntegerType>(getRaddrs()[0].getType());
+  if (!addrTy)
     return emitOpError("only supports integer address types");
-  if (addrTy != waddrTy)
-    return emitOpError("waddr type must match raddr type");
+  for (auto v : getRaddrs())
+    if (v.getType() != addrTy)
+      return emitOpError("all raddrs must share one type");
+  for (auto v : getWaddrs())
+    if (v.getType() != addrTy)
+      return emitOpError("all waddrs must match raddr type");
 
-  auto dataTy = dyn_cast<IntegerType>(getWdata().getType());
-  auto rdataTy = dyn_cast<IntegerType>(getRdata().getType());
-  if (!dataTy || !rdataTy)
+  auto dataTy = dyn_cast<IntegerType>(getWdatas()[0].getType());
+  if (!dataTy)
     return emitOpError("only supports integer data types");
-  if (dataTy != rdataTy)
-    return emitOpError("rdata type must match wdata type");
-
   unsigned dataW = dataTy.getWidth();
-  if (dataW == 0)
-    return emitOpError("data width must be >= 1");
+  if (dataW == 0 || (dataW % 8) != 0)
+    return emitOpError("byte-addressed data width must be a multiple of 8");
+  for (auto v : getWdatas())
+    if (v.getType() != dataTy)
+      return emitOpError("all wdatas must share one type");
+  for (auto ty : getResultTypes())
+    if (ty != dataTy)
+      return emitOpError("all rdatas must match wdata type");
 
-  auto strbTy = dyn_cast<IntegerType>(getWstrb().getType());
+  auto strbTy = dyn_cast<IntegerType>(getWstrbs()[0].getType());
   if (!strbTy)
     return emitOpError("only supports integer wstrb types");
-  if (strbTy.getWidth() != ((dataW + 7) / 8))
-    return emitOpError("wstrb width must be ceil(data_width / 8)");
+  if (strbTy.getWidth() != (dataW / 8))
+    return emitOpError("wstrb width must be data_width / 8");
+  for (auto v : getWstrbs())
+    if (v.getType() != strbTy)
+      return emitOpError("all wstrbs must share one type");
 
   auto depthAttr = (*this)->getAttrOfType<IntegerAttr>("depth");
   if (!depthAttr)
     return emitOpError("requires integer attribute `depth` (bytes)");
-  if (depthAttr.getValue().getSExtValue() <= 0)
+  int64_t depth = depthAttr.getValue().getSExtValue();
+  if (depth <= 0)
     return emitOpError("depth must be > 0");
 
   if (auto nameAttr = (*this)->getAttrOfType<StringAttr>("name")) {
     if (nameAttr.getValue().empty())
       return emitOpError("name must be non-empty when provided");
+  }
+
+  if (auto init = getInit()) {
+    if (depth > (int64_t)(std::numeric_limits<std::uint64_t>::max() / 2))
+      return emitOpError("depth is too large for init");
+    if (failed(verifyMemInit(*this, *init, (std::uint64_t)depth)))
+      return failure();
   }
 
   return success();
@@ -903,12 +951,21 @@ LogicalResult SyncMemNMOp::verify() {
   auto depthAttr = (*this)->getAttrOfType<IntegerAttr>("depth");
   if (!depthAttr)
     return emitOpError("requires integer attribute `depth` (entries)");
-  if (depthAttr.getValue().getSExtValue() <= 0)
+  int64_t depth = depthAttr.getValue().getSExtValue();
+  if (depth <= 0)
     return emitOpError("depth must be > 0");
 
   if (auto nameAttr = (*this)->getAttrOfType<StringAttr>("name")) {
     if (nameAttr.getValue().empty())
       return emitOpError("name must be non-empty when provided");
+  }
+
+  if (auto init = getInit()) {
+    std::uint64_t entryBytes = (dataW + 7) / 8;
+    if (depth > (int64_t)(std::numeric_limits<std::uint64_t>::max() / entryBytes))
+      return emitOpError("depth is too large for init");
+    if (failed(verifyMemInit(*this, *init, (std::uint64_t)depth * entryBytes)))
+      return failure();
   }
   return success();
 }
@@ -955,11 +1012,13 @@ LogicalResult InstanceOp::verify() {
     return emitOpError("must be contained in an MLIR module");
 
   Operation *sym = SymbolTable::lookupSymbolIn(module, calleeAttr);
-  auto callee = dyn_cast_or_null<func::FuncOp>(sym);
-  if (!callee)
-    return emitOpError("callee must reference a func.func");
-
-  FunctionType ft = callee.getFunctionType();
+  FunctionType ft;
+  if (auto ext = dyn_cast_or_null<ExtModuleOp>(sym))
+    ft = ext.getFunctionType();
+  else if (auto callee = dyn_cast_or_null<func::FuncOp>(sym))
+    ft = callee.getFunctionType();
+  else
+    return emitOpError("callee must reference a func.func or pyc.ext_module");
   if (ft.getNumInputs() != getNumOperands())
     return emitOpError("operand count does not match callee signature");
   if (ft.getNumResults() != getNumResults())
@@ -981,6 +1040,15 @@ LogicalResult InstanceOp::verify() {
       return emitOpError("name must be non-empty when provided");
   }
 
+  return success();
+}
+
+LogicalResult ExtModuleOp::verify() {
+  FunctionType ft = getFunctionType();
+  if (auto names = getArgNames(); names && names->size() != ft.getNumInputs())
+    return emitOpError("arg_names arity must match input count");
+  if (auto names = getResultNames(); names && names->size() != ft.getNumResults())
+    return emitOpError("result_names arity must match result count");
   return success();
 }
 

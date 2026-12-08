@@ -2,6 +2,7 @@
 
 #include "pyc/Dialect/PYC/PYCOps.h"
 #include "pyc/Dialect/PYC/PYCTypes.h"
+#include "pyc/Dialect/PYC/MemInitAttr.h"
 #include "pyc/Transforms/ChangeDrivenSchedule.h"
 #include "pyc/Transforms/StateOptimization.h"
 
@@ -54,7 +55,7 @@ static bool isSequentialClockUse(OpOperand &use) {
     return delay.getClk() == value;
   if (auto mem = dyn_cast<pyc::SyncMemNMOp>(owner))
     return mem.getClk() == value;
-  if (auto mem = dyn_cast<pyc::ByteMemOp>(owner))
+  if (auto mem = dyn_cast<pyc::AsyncMemNMOp>(owner))
     return mem.getClk() == value;
   if (auto fifo = dyn_cast<pyc::FifoOp>(owner))
     return fifo.getClk() == value;
@@ -417,21 +418,18 @@ static FailureOr<EmissionSchedule> readEmissionSchedule(func::FuncOp func) {
   return schedule;
 }
 
+static std::string portNameFromAttrs(std::optional<ArrayAttr> names, unsigned idx,
+                                     llvm::StringRef fallback) {
+  if (names && *names && idx < names->size())
+    if (auto s = dyn_cast<StringAttr>((*names)[idx]))
+      return sanitizeId(s.getValue());
+  return std::string(fallback) + std::to_string(idx);
+}
+
 static std::string getPortName(func::FuncOp f, unsigned idx, bool isResult) {
-  if (!isResult) {
-    if (auto names = f->getAttrOfType<ArrayAttr>("arg_names")) {
-      if (idx < names.size())
-        if (auto s = dyn_cast<StringAttr>(names[idx]))
-          return sanitizeId(s.getValue());
-    }
-    return "arg" + std::to_string(idx);
-  }
-  if (auto names = f->getAttrOfType<ArrayAttr>("result_names")) {
-    if (idx < names.size())
-      if (auto s = dyn_cast<StringAttr>(names[idx]))
-        return sanitizeId(s.getValue());
-  }
-  return "out" + std::to_string(idx);
+  return isResult
+             ? portNameFromAttrs(f->getAttrOfType<ArrayAttr>("result_names"), idx, "out")
+             : portNameFromAttrs(f->getAttrOfType<ArrayAttr>("arg_names"), idx, "arg");
 }
 
 static std::string getPortCanonicalFieldPath(func::FuncOp f, unsigned idx, bool isResult) {
@@ -456,21 +454,43 @@ struct ProbeAliasEntry {
   std::string sourcePath;
 };
 
-static void computeUniquePortNames(func::FuncOp f, std::vector<std::string> &inNames, std::vector<std::string> &outNames) {
+template <typename NameAt>
+static void computeUniqueNames(unsigned numInputs, unsigned numResults, NameAt nameAt,
+                               std::vector<std::string> &inNames,
+                               std::vector<std::string> &outNames) {
   NameTable nt;
   inNames.clear();
   outNames.clear();
-  auto fTy = f.getFunctionType();
-  unsigned numInputs = fTy.getNumInputs();
-  unsigned numResults = fTy.getNumResults();
   inNames.reserve(numInputs);
   outNames.reserve(numResults);
-  for (unsigned i = 0; i < numInputs; ++i) {
-    inNames.push_back(nt.unique(getPortName(f, static_cast<unsigned>(i), /*isResult=*/false)));
-  }
-  for (unsigned i = 0; i < numResults; ++i) {
-    outNames.push_back(nt.unique(getPortName(f, i, /*isResult=*/true)));
-  }
+  for (unsigned i = 0; i < numInputs; ++i)
+    inNames.push_back(nt.unique(nameAt(i, /*isResult=*/false)));
+  for (unsigned i = 0; i < numResults; ++i)
+    outNames.push_back(nt.unique(nameAt(i, /*isResult=*/true)));
+}
+
+static void computeUniquePortNames(func::FuncOp f, std::vector<std::string> &inNames, std::vector<std::string> &outNames) {
+  auto fTy = f.getFunctionType();
+  computeUniqueNames(
+      fTy.getNumInputs(), fTy.getNumResults(),
+      [&](unsigned i, bool isResult) { return getPortName(f, i, isResult); },
+      inNames, outNames);
+}
+
+// External-module ports carry their names in the ext symbol (the callee has no body).
+static void computeUniqueExtPortNames(pyc::ExtModuleOp ext,
+                                      std::vector<std::string> &inNames,
+                                      std::vector<std::string> &outNames) {
+  auto ft = ext.getFunctionType();
+  auto argNames = ext.getArgNames();
+  auto resultNames = ext.getResultNames();
+  computeUniqueNames(
+      ft.getNumInputs(), ft.getNumResults(),
+      [&](unsigned i, bool isResult) {
+        return isResult ? portNameFromAttrs(resultNames, i, "out")
+                        : portNameFromAttrs(argNames, i, "arg");
+      },
+      inNames, outNames);
 }
 
 enum class SeqStateKind : std::uint8_t {
@@ -508,7 +528,7 @@ static bool functionHasSequentialState(func::FuncOp f,
     if (isa<pyc::RegOp,
             pyc::DelayLineOp,
             pyc::FifoOp,
-            pyc::ByteMemOp,
+            pyc::AsyncMemNMOp,
             pyc::SyncMemNMOp,
             pyc::AsyncFifoOp,
             pyc::CdcSyncOp>(op)) {
@@ -1344,7 +1364,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   llvm::SmallVector<pyc::DelayLineOp> delayLines;
   llvm::SmallVector<pyc::DelayTapOp> delayTaps;
   llvm::SmallVector<pyc::FifoOp> fifos;
-  llvm::SmallVector<pyc::ByteMemOp> byteMems;
+  llvm::SmallVector<pyc::AsyncMemNMOp> asyncMemNMs;
   llvm::SmallVector<pyc::SyncMemNMOp> syncMemNMs;
   llvm::SmallVector<pyc::AsyncFifoOp> asyncFifos;
   llvm::SmallVector<pyc::CdcSyncOp> cdcSyncs;
@@ -1360,8 +1380,8 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       delayTaps.push_back(tap);
     else if (auto fifo = dyn_cast<pyc::FifoOp>(op))
       fifos.push_back(fifo);
-    else if (auto mem = dyn_cast<pyc::ByteMemOp>(op))
-      byteMems.push_back(mem);
+    else if (auto mem = dyn_cast<pyc::AsyncMemNMOp>(op))
+      asyncMemNMs.push_back(mem);
     else if (auto mem = dyn_cast<pyc::SyncMemNMOp>(op))
       syncMemNMs.push_back(mem);
     else if (auto fifo = dyn_cast<pyc::AsyncFifoOp>(op))
@@ -1396,8 +1416,9 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     stateOutputs.insert(fifo.getOutValid());
     stateOutputs.insert(fifo.getOutData());
   }
-  for (auto mem : byteMems)
-    stateOutputs.insert(mem.getRdata());
+  for (auto mem : asyncMemNMs)
+    for (auto rd : mem.getRdatas())
+      stateOutputs.insert(rd);
   for (auto mem : syncMemNMs)
     for (auto rd : mem.getRdatas())
       stateOutputs.insert(rd);
@@ -1595,10 +1616,10 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   auto delayKey = [&](pyc::DelayLineOp delay) { return nt.get(delay.getQ()); };
   auto delayTapKey = [&](pyc::DelayTapOp tap) { return nt.get(tap.getTap()); };
   auto fifoKey = [&](pyc::FifoOp f) { return nt.get(f.getInReady()); };
-  auto memKey = [&](pyc::ByteMemOp m) -> std::string {
+  auto memKey = [&](pyc::AsyncMemNMOp m) -> std::string {
     if (auto nameAttr = m->getAttrOfType<StringAttr>("name"))
       return sanitizeId(nameAttr.getValue());
-    return nt.get(m.getRdata());
+    return m.getRdatas().empty() ? "" : nt.get(*m.getRdatas().begin());
   };
   llvm::DenseMap<Operation *, std::string> syncMemNMInstName;  // NM names, filled post-sort
   auto syncMemNMKey = [&](pyc::SyncMemNMOp m) -> std::string {
@@ -1616,7 +1637,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     return delayTapKey(a) < delayTapKey(b);
   });
   std::sort(fifos.begin(), fifos.end(), [&](pyc::FifoOp a, pyc::FifoOp b) { return fifoKey(a) < fifoKey(b); });
-  std::sort(byteMems.begin(), byteMems.end(), [&](pyc::ByteMemOp a, pyc::ByteMemOp b) { return memKey(a) < memKey(b); });
+  std::sort(asyncMemNMs.begin(), asyncMemNMs.end(), [&](pyc::AsyncMemNMOp a, pyc::AsyncMemNMOp b) { return memKey(a) < memKey(b); });
   std::sort(syncMemNMs.begin(), syncMemNMs.end(), [&](pyc::SyncMemNMOp a, pyc::SyncMemNMOp b) { return syncMemNMKey(a) < syncMemNMKey(b); });
   {
     unsigned nmSeq = 0;
@@ -1642,7 +1663,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     });
   };
   sortBySchedule(fifos);
-  sortBySchedule(byteMems);
+  sortBySchedule(asyncMemNMs);
   sortBySchedule(asyncFifos);
   sortBySchedule(combs);
 
@@ -1655,7 +1676,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       return node.operation->emitError(
           "C++ emitter cannot map schedule node to a comb execution unit");
     if (!isa<pyc::CombOp, pyc::InstanceOp, pyc::RegOp, pyc::DelayLineOp,
-             pyc::FifoOp, pyc::ByteMemOp, pyc::SyncMemNMOp, pyc::AsyncFifoOp,
+             pyc::FifoOp, pyc::AsyncMemNMOp, pyc::SyncMemNMOp, pyc::AsyncFifoOp,
              pyc::CdcSyncOp>(node.operation))
       return node.operation->emitError(
           "C++ emitter cannot map schedule node to a supported execution or state-source unit");
@@ -1686,8 +1707,10 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   struct InstInfo {
     pyc::InstanceOp op;
     func::FuncOp callee;
+    pyc::ExtModuleOp ext;
     std::string member;
     std::string seg;
+    std::string childType;
     std::vector<std::string> inPorts;
     std::vector<std::string> outPorts;
     std::vector<char> clockOnlyIn;
@@ -1706,40 +1729,52 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       auto calleeAttr = inst->getAttrOfType<FlatSymbolRefAttr>("callee");
       if (!calleeAttr)
         return inst.emitError("missing required FlatSymbolRefAttr `callee`");
-      auto callee = mod.lookupSymbol<func::FuncOp>(calleeAttr.getValue());
-      if (!callee)
-        return inst.emitError("callee symbol not found: ") << calleeAttr.getValue();
+      // A callee is either a func.func or an opaque pyc.ext_module boundary.
+      pyc::ExtModuleOp ext = mod.lookupSymbol<pyc::ExtModuleOp>(calleeAttr.getValue());
+      func::FuncOp callee;
+      if (!ext) {
+        callee = mod.lookupSymbol<func::FuncOp>(calleeAttr.getValue());
+        if (!callee)
+          return inst.emitError("callee symbol not found: ") << calleeAttr.getValue();
+      }
 
       std::vector<std::string> inPorts;
       std::vector<std::string> outPorts;
-      computeUniquePortNames(callee, inPorts, outPorts);
+      if (ext)
+        computeUniqueExtPortNames(ext, inPorts, outPorts);
+      else
+        computeUniquePortNames(callee, inPorts, outPorts);
       if (inPorts.size() != inst.getNumOperands())
         return inst.emitError("operand count does not match callee signature: inst=")
                << inst.getNumOperands() << ", callee=" << inPorts.size()
-               << " (" << callee.getSymName() << ")";
+               << " (" << calleeAttr.getValue() << ")";
       if (outPorts.size() != inst.getNumResults())
         return inst.emitError("result count does not match callee signature: inst=")
                << inst.getNumResults() << ", callee=" << outPorts.size()
-               << " (" << callee.getSymName() << ")";
+               << " (" << calleeAttr.getValue() << ")";
 
+      std::string childType = sanitizeId(ext ? ext.getSymName() : callee.getSymName());
       std::string base = "inst";
       if (auto nameAttr = inst->getAttrOfType<StringAttr>("name"))
         base = sanitizeId(nameAttr.getValue());
       else
-        base = sanitizeId(callee.getSymName()) + std::string("_inst");
+        base = childType + std::string("_inst");
       std::string seg = base;
       if (auto shortAttr = inst->getAttrOfType<StringAttr>("short_name"))
         seg = sanitizeId(shortAttr.getValue());
-      std::string member = nt.unique(base);
+      std::string member = nt.unique(base + "__inst");
 
+      // An external module runs its own edge handling: no clock-only inference.
       std::vector<char> clockOnlyIn(inst.getNumOperands(), 0);
-      for (unsigned i = 0; i < inst.getNumOperands(); ++i)
-        clockOnlyIn[i] =
-            argumentIsClockOnly(callee, i, mod, clockOnlyMemo) ? 1 : 0;
+      if (callee)
+        for (unsigned i = 0; i < inst.getNumOperands(); ++i)
+          clockOnlyIn[i] =
+              argumentIsClockOnly(callee, i, mod, clockOnlyMemo) ? 1 : 0;
 
       unsigned idx = static_cast<unsigned>(instInfos.size());
       instIndex.try_emplace(inst.getOperation(), idx);
-      instInfos.push_back(InstInfo{inst, callee, std::move(member), std::move(seg),
+      instInfos.push_back(InstInfo{inst, callee, ext, std::move(member),
+                                   std::move(seg), std::move(childType),
                                    std::move(inPorts), std::move(outPorts),
                                    std::move(clockOnlyIn)});
     }
@@ -1775,15 +1810,24 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
             (packedWords >= kPackedInstanceCacheWordThreshold));
   };
 
-  llvm::DenseMap<Operation *, std::string> byteMemInstName;
+  llvm::DenseMap<Operation *, std::string> asyncMemNMInstName;
+  {
+    unsigned nmSeq = 0;
+    for (auto mem : asyncMemNMs) {
+      std::string instName = "am" + std::to_string(nmSeq++) + "_inst";
+      if (auto nameAttr = mem->getAttrOfType<StringAttr>("name"))
+        instName = sanitizeId(nameAttr.getValue());
+      asyncMemNMInstName.try_emplace(mem.getOperation(), instName);
+    }
+  }
 
 	  if (!instInfos.empty()) {
 	    os << "  // Sub-modules.\n";
 	    for (const auto &ii : instInfos) {
-	      auto callee = ii.callee;
 	      // Decision 0012: Parent SimObjects own children via unique_ptr.
-	      os << "  std::unique_ptr<" << sanitizeId(callee.getSymName()) << "> " << ii.member
-	         << " = std::make_unique<" << sanitizeId(callee.getSymName()) << ">();\n";
+	      // An external module binds a user class named after the ext symbol.
+	      os << "  std::unique_ptr<" << ii.childType << "> " << ii.member
+	         << " = std::make_unique<" << ii.childType << ">();\n";
 	    }
 	    os << "\n";
 
@@ -1949,8 +1993,27 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       os << "      std::string inst_path = pyc::cpp::shortenInstancePath(full);\n";
       os << "      if (enabledInst(inst_path) && child) child->pyc_trace_vcd(tb, full, enabledInst, enabledSig);\n";
       os << "    };\n";
-      for (const auto &ii : instInfos)
-        os << "    trace_child(" << ii.member << ", \"" << ii.seg << "\");\n";
+      for (const auto &ii : instInfos) {
+        if (!ii.ext) {
+          os << "    trace_child(" << ii.member << ", \"" << ii.seg << "\");\n";
+          continue;
+        }
+        // External black box: its port names live in the IR, so this module
+        // traces them directly instead of calling into the user class.
+        os << "    {\n";
+        os << "      std::string f = prefix + \".\" + \"" << ii.seg << "\";\n";
+        os << "      std::string ip = pyc::cpp::shortenInstancePath(f);\n";
+        os << "      if (enabledInst(ip)) {\n";
+        for (unsigned p = 0; p < ii.inPorts.size() + ii.outPorts.size(); ++p) {
+          const std::string &port = p < ii.inPorts.size()
+                                        ? ii.inPorts[p]
+                                        : ii.outPorts[p - ii.inPorts.size()];
+          os << "        if (enabledSig(ip + \":" << port << "\")) tb.vcdTrace("
+             << ii.member << "->" << port << ", ip + \":" << port << "\");\n";
+        }
+        os << "      }\n";
+        os << "    }\n";
+      }
     }
 	  os << "  }\n\n";
 
@@ -2303,13 +2366,11 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       });
       if (lazyWireFailed)
         return failure();
-		  for (auto mem : byteMems) {
-		    std::string instName = nt.get(mem.getRdata()) + "_inst";
-		    if (auto nameAttr = mem->getAttrOfType<StringAttr>("name"))
-	      instName = sanitizeId(nameAttr.getValue());
-	    os << "    reg.addMem(reg_path(\"" << instName << "\"), &" << instName << ", &" << instName
-	       << ".pendingWrite, &" << instName << ".latchedAddr, &" << instName << ".latchedData, &" << instName
-	       << ".latchedStrb);\n";
+	  for (auto mem : asyncMemNMs) {
+	    std::string instName = asyncMemNMInstName.lookup(mem.getOperation());
+	    os << "    if (" << instName << ") reg.addMem(reg_path(\"" << instName << "\"), " << instName
+	       << ", &" << instName << "->pendingWrite[0], &" << instName << "->latchedWaddr[0], &" << instName
+	       << "->latchedWdata[0], &" << instName << "->latchedWstrb[0]);\n";
 	  }
 	  for (auto mem : syncMemNMs) {
 	    std::string instName = syncMemNMInstName.lookup(mem.getOperation());
@@ -2324,8 +2385,27 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
 	    os << "      p += seg;\n";
 	    os << "      if (child) child->pyc_register_probes(reg, p);\n";
 	    os << "    };\n";
-	    for (const auto &ii : instInfos)
-	      os << "    reg_child(" << ii.member << ", \"" << ii.seg << "\");\n";
+	    for (const auto &ii : instInfos) {
+	      if (!ii.ext) {
+	        os << "    reg_child(" << ii.member << ", \"" << ii.seg << "\");\n";
+	        continue;
+	      }
+	      // External black box: register its ports from the IR port names.
+	      os << "    {\n";
+	      os << "      std::string p = prefix + \".\" + \"" << ii.seg << "\";\n";
+	      os << "      p = pyc::cpp::shortenInstancePath(p);\n";
+	      auto instOp = ii.op;
+	      unsigned nIn = static_cast<unsigned>(instOp.getNumOperands());
+	      for (unsigned k = 0; k < nIn + instOp.getNumResults(); ++k) {
+	        bool isOut = k >= nIn;
+	        Type ty = isOut ? instOp.getResult(k - nIn).getType()
+	                        : instOp.getOperand(k).getType();
+	        const std::string &port = isOut ? ii.outPorts[k - nIn] : ii.inPorts[k];
+	        os << "    reg.addWire<" << std::max(1u, bitWidth(ty)) << ">(p + \":"
+	           << port << "\", &" << ii.member << "->" << port << ");\n";
+	      }
+	      os << "    }\n";
+	    }
 	  }
       auto probeAliases = probeAliasesForTop(probePlans, f.getSymName());
       if (!probeAliases.empty()) {
@@ -2408,53 +2488,35 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     os << "  std::uint64_t " << instName << "_eval_cache_out_ready_seen_ver = 0ull;\n";
     os << "  std::uint64_t " << instName << "_eval_cache_out_ready_fp = 0ull;\n";
   }
-  for (auto mem : byteMems) {
-    auto addrTy = dyn_cast<IntegerType>(mem.getRaddr().getType());
-    auto dataTy = dyn_cast<IntegerType>(mem.getRdata().getType());
+  for (auto mem : asyncMemNMs) {
+    auto addrTy = dyn_cast<IntegerType>(mem.getRaddrs()[0].getType());
+    auto dataTy = dyn_cast<IntegerType>(mem.getRdatas()[0].getType());
     if (!addrTy || !dataTy)
-      return mem.emitError("C++ emitter only supports integer byte_mem types");
+      return mem.emitError("C++ emitter only supports integer async_mem_nm types");
     unsigned addrW = addrTy.getWidth();
     unsigned dataW = dataTy.getWidth();
     if (addrW == 0)
-      return mem.emitError("invalid byte_mem addr width");
+      return mem.emitError("invalid async_mem_nm addr width");
     if (dataW == 0)
-      return mem.emitError("invalid byte_mem data width");
+      return mem.emitError("invalid async_mem_nm data width");
 
     auto depthAttr = mem->getAttrOfType<IntegerAttr>("depth");
     if (!depthAttr)
       return mem.emitError("missing integer attribute `depth`");
     auto depth = depthAttr.getValue().getZExtValue();
+    unsigned rp = mem.getRens().size();
+    unsigned wp = mem.getWvalids().size();
 
-    std::string instName = nt.get(mem.getRdata()) + "_inst";
-    if (auto nameAttr = mem->getAttrOfType<StringAttr>("name"))
-      instName = sanitizeId(nameAttr.getValue());
-    byteMemInstName.try_emplace(mem.getOperation(), instName);
-
-    os << "  pyc::cpp::pycByteMem<" << addrW << ", " << dataW << ", " << depth << "> " << instName << ";\n";
+    std::string instName = asyncMemNMInstName.lookup(mem.getOperation());
+    os << "  pyc::cpp::pycAsyncMemNM<" << addrW << ", " << dataW << ", " << depth << ", " << rp
+       << ", " << wp << "> *" << instName << " = nullptr;\n";
     os << "  bool " << instName << "_eval_cache_valid = false;\n";
-      os << "  " << cppType(mem.getRaddr().getType()) << " " << instName << "_eval_cache_raddr{};\n";
-    os << "  std::uint64_t " << instName << "_eval_cache_raddr_ver = 1ull;\n";
-    os << "  std::uint64_t " << instName << "_eval_cache_raddr_seen_ver = 0ull;\n";
-    if (addrW <= 64)
-      os << "  std::uint64_t " << instName << "_eval_cache_raddr_fp = 0ull;\n";
-    os << "  " << cppType(mem.getWvalid().getType()) << " " << instName << "_eval_cache_wvalid{};\n";
-    os << "  std::uint64_t " << instName << "_eval_cache_wvalid_ver = 1ull;\n";
-    os << "  std::uint64_t " << instName << "_eval_cache_wvalid_seen_ver = 0ull;\n";
-    os << "  std::uint64_t " << instName << "_eval_cache_wvalid_fp = 0ull;\n";
-    os << "  " << cppType(mem.getWaddr().getType()) << " " << instName << "_eval_cache_waddr{};\n";
-    os << "  std::uint64_t " << instName << "_eval_cache_waddr_ver = 1ull;\n";
-    os << "  std::uint64_t " << instName << "_eval_cache_waddr_seen_ver = 0ull;\n";
-    if (addrW <= 64)
-      os << "  std::uint64_t " << instName << "_eval_cache_waddr_fp = 0ull;\n";
-    os << "  " << cppType(mem.getWdata().getType()) << " " << instName << "_eval_cache_wdata{};\n";
-    os << "  std::uint64_t " << instName << "_eval_cache_wdata_ver = 1ull;\n";
-    os << "  std::uint64_t " << instName << "_eval_cache_wdata_seen_ver = 0ull;\n";
-    if (dataW <= 64)
-      os << "  std::uint64_t " << instName << "_eval_cache_wdata_fp = 0ull;\n";
-    os << "  " << cppType(mem.getWstrb().getType()) << " " << instName << "_eval_cache_wstrb{};\n";
-    os << "  std::uint64_t " << instName << "_eval_cache_wstrb_ver = 1ull;\n";
-    os << "  std::uint64_t " << instName << "_eval_cache_wstrb_seen_ver = 0ull;\n";
-    os << "  std::uint64_t " << instName << "_eval_cache_wstrb_fp = 0ull;\n";
+    for (unsigned k = 0; k < rp; ++k) {
+      os << "  " << cppType(mem.getRens()[k].getType()) << " " << instName
+         << "_eval_cache_ren" << k << "{};\n";
+      os << "  " << cppType(mem.getRaddrs()[k].getType()) << " " << instName
+         << "_eval_cache_raddr" << k << "{};\n";
+    }
   }
   for (auto mem : syncMemNMs) {
     auto addrTy = dyn_cast<IntegerType>(mem.getRaddrs()[0].getType());
@@ -2538,8 +2600,8 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   for (auto fifo : fifos)
     emitTickSnapshotDecls(nt.get(fifo.getInReady()) + "_inst",
                           fifo->getOperands());
-  for (auto mem : byteMems)
-    emitTickSnapshotDecls(byteMemInstName.lookup(mem.getOperation()),
+  for (auto mem : asyncMemNMs)
+    emitTickSnapshotDecls(asyncMemNMInstName.lookup(mem.getOperation()),
                           mem->getOperands());
   for (auto mem : syncMemNMs)
     emitTickSnapshotDecls(syncMemNMInstName.lookup(mem.getOperation()),
@@ -2569,7 +2631,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   os << "  }\n\n";
 
   const bool hasPrimitiveBindings =
-      !regs.empty() || !delayLines.empty() || !syncMemNMs.empty();
+      !regs.empty() || !delayLines.empty() || !syncMemNMs.empty() || !asyncMemNMs.empty();
   if (hasPrimitiveBindings) {
     os << "  void _pyc_validate_primitive_bindings() const {\n";
     for (auto r : regs)
@@ -2578,6 +2640,11 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     for (auto delay : delayLines)
       os << "    if (!" << nt.get(delay.getQ()) << "_inst) { std::cerr << \"pyc null delay_line binding: "
          << nt.get(delay.getQ()) << "_inst\" << \"\\n\"; std::abort(); }\n";
+    for (auto mem : asyncMemNMs) {
+      std::string instName = asyncMemNMInstName.lookup(mem.getOperation());
+      os << "    if (!" << instName << ") { std::cerr << \"pyc null async_mem_nm binding: " << instName
+         << "\" << \"\\n\"; std::abort(); }\n";
+    }
     for (auto mem : syncMemNMs) {
       std::string instName = syncMemNMInstName.lookup(mem.getOperation());
       os << "    if (!" << instName << ") { std::cerr << \"pyc null sync_mem_nm binding: " << instName
@@ -2600,14 +2667,6 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
        << ", " << nt.get(fifo.getInValid()) << ", " << nt.get(fifo.getInReady()) << ", " << nt.get(fifo.getInData())
        << ", " << nt.get(fifo.getOutValid()) << ", " << nt.get(fifo.getOutReady()) << ", " << nt.get(fifo.getOutData())
        << ")";
-  }
-  for (auto mem : byteMems) {
-    os << (firstInit ? " :\n" : ",\n");
-    firstInit = false;
-    std::string instName = byteMemInstName.lookup(mem.getOperation());
-    os << "      " << instName << "(" << nt.get(mem.getClk()) << ", " << nt.get(mem.getRaddr())
-       << ", " << nt.get(mem.getRdata()) << ", " << nt.get(mem.getWvalid()) << ", " << nt.get(mem.getWaddr()) << ", "
-       << nt.get(mem.getWdata()) << ", " << nt.get(mem.getWstrb()) << ")";
   }
   for (auto fifo : asyncFifos) {
     os << (firstInit ? " :\n" : ",\n");
@@ -2715,12 +2774,88 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     os << "      static const pyc::cpp::Wire<" << addrW << "> *const nm_was_" << instName << "[] = {" << joinNames(mem.getWaddrs()) << "};\n";
     os << "      static const pyc::cpp::Wire<" << dataW << "> *const nm_wds_" << instName << "[] = {" << joinNames(mem.getWdatas()) << "};\n";
     os << "      static const pyc::cpp::Wire<" << ((dataW + 7) / 8) << "> *const nm_wss_" << instName << "[] = {" << joinNames(mem.getWstrbs()) << "};\n";
+    std::string initArg;
+    if (auto initAttr = mem.getInit()) {
+      auto initBytes = decodeMemInitBytes(*initAttr);
+      if (!initBytes)
+        return mem.emitError("invalid init hex for sync_mem_nm");
+      unsigned entryBytes = (dataW + 7) / 8;
+      unsigned words = (dataW + 63) / 64;
+      os << "      static constexpr std::uint64_t nm_init_" << instName << "["
+         << (depth * words) << "] = {";
+      for (std::uint64_t e = 0; e < depth; ++e) {
+        for (unsigned w = 0; w < words; ++w) {
+          std::uint64_t val = 0;
+          unsigned byteBase = w * 8;
+          unsigned byteCount = std::min(8u, entryBytes - byteBase);
+          for (unsigned b = 0; b < byteCount; ++b) {
+            std::size_t idx = static_cast<std::size_t>(e) * entryBytes + byteBase + b;
+            if (idx < initBytes->size())
+              val |= static_cast<std::uint64_t>((*initBytes)[idx]) << (8 * b);
+          }
+          os << "0x" << llvm::utohexstr(val) << "ull, ";
+        }
+      }
+      os << "};\n";
+      initArg = ", nm_init_" + instName;
+    }
     os << "      " << instName << " = new pyc::cpp::pycSyncMemNM<" << addrW << ", " << dataW << ", " << depth
        << ", " << rp << ", " << wp << ", "
        << (mem.getReadMode() == "old" ? "true" : "false") << ">("
        << nt.get(mem.getClk()) << ", "
        << "nm_rens_" << instName << ", nm_ras_" << instName << ", nm_rds_" << instName << ", "
-       << "nm_wvs_" << instName << ", nm_was_" << instName << ", nm_wds_" << instName << ", nm_wss_" << instName << ");\n";
+       << "nm_wvs_" << instName << ", nm_was_" << instName << ", nm_wds_" << instName << ", nm_wss_" << instName
+       << initArg << ");\n";
+    os << "    }\n";
+  }
+  for (auto mem : asyncMemNMs) {
+    auto addrTy = dyn_cast<IntegerType>(mem.getRaddrs()[0].getType());
+    auto dataTy = dyn_cast<IntegerType>(mem.getRdatas()[0].getType());
+    if (!addrTy || !dataTy)
+      return mem.emitError("C++ emitter only supports integer async_mem_nm types");
+    unsigned addrW = addrTy.getWidth();
+    unsigned dataW = dataTy.getWidth();
+    auto depthAttr = mem->getAttrOfType<IntegerAttr>("depth");
+    if (!depthAttr)
+      return mem.emitError("missing integer attribute `depth`");
+    auto depth = depthAttr.getValue().getZExtValue();
+    unsigned rp = mem.getRens().size();
+    unsigned wp = mem.getWvalids().size();
+    std::string instName = asyncMemNMInstName.lookup(mem.getOperation());
+    auto joinNames = [&](auto range) {
+      std::string names;
+      for (auto v : range) {
+        if (!names.empty()) names += ", ";
+        names += "&" + nt.get(v);
+      }
+      return names;
+    };
+    std::string initArg;
+    if (auto initAttr = mem.getInit()) {
+      auto initBytes = decodeMemInitBytes(*initAttr);
+      if (!initBytes)
+        return mem.emitError("invalid init hex for async_mem_nm");
+      os << "      static constexpr std::uint8_t nm_init_" << instName << "["
+         << depth << "] = {";
+      for (auto b : *initBytes)
+        os << "0x" << llvm::utohexstr(static_cast<unsigned>(b)) << ", ";
+      os << "};\n";
+      initArg = ", nm_init_" + instName;
+    }
+    os << "    {\n";
+    os << "      static const pyc::cpp::Wire<1> *const nm_rens_" << instName << "[] = {" << joinNames(mem.getRens()) << "};\n";
+    os << "      static const pyc::cpp::Wire<" << addrW << "> *const nm_ras_" << instName << "[] = {" << joinNames(mem.getRaddrs()) << "};\n";
+    os << "      pyc::cpp::Wire<" << dataW << "> *const nm_rds_" << instName << "[] = {" << joinNames(mem.getRdatas()) << "};\n";
+    os << "      static const pyc::cpp::Wire<1> *const nm_wvs_" << instName << "[] = {" << joinNames(mem.getWvalids()) << "};\n";
+    os << "      static const pyc::cpp::Wire<" << addrW << "> *const nm_was_" << instName << "[] = {" << joinNames(mem.getWaddrs()) << "};\n";
+    os << "      static const pyc::cpp::Wire<" << dataW << "> *const nm_wds_" << instName << "[] = {" << joinNames(mem.getWdatas()) << "};\n";
+    os << "      static const pyc::cpp::Wire<" << (dataW / 8) << "> *const nm_wss_" << instName << "[] = {" << joinNames(mem.getWstrbs()) << "};\n";
+    os << "      " << instName << " = new pyc::cpp::pycAsyncMemNM<" << addrW << ", " << dataW << ", " << depth
+       << ", " << rp << ", " << wp << ">("
+       << nt.get(mem.getClk()) << ", "
+       << "nm_rens_" << instName << ", nm_ras_" << instName << ", nm_rds_" << instName << ", "
+       << "nm_wvs_" << instName << ", nm_was_" << instName << ", nm_wds_" << instName << ", nm_wss_" << instName
+       << initArg << ");\n";
     os << "    }\n";
   }
   if (hasPrimitiveBindings)
@@ -2786,7 +2921,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
             into.push_back({info.array, word, mask});
         } else if (def == nullptr || isa<pyc::ConstantOp>(def) ||
                    isa<pyc::DelayTapOp>(def) || isa<pyc::InstanceOp>(def) ||
-                   isa<pyc::SyncMemNMOp>(def) || isa<pyc::ByteMemOp>(def) ||
+                   isa<pyc::SyncMemNMOp>(def) || isa<pyc::AsyncMemNMOp>(def) ||
                    isa<pyc::WireOp>(def)) {
           if (!info.always.empty() && info.always.back().first == word)
             info.always.back().second |= mask;
@@ -2834,7 +2969,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
           isa<pyc::DelayLineOp>(op) || isa<pyc::SyncMemNMOp>(op) || isa<pyc::CdcSyncOp>(op))
         return false;
       if (!includePrims &&
-          (isa<pyc::FifoOp>(op) || isa<pyc::AsyncFifoOp>(op) || isa<pyc::ByteMemOp>(op) || isa<pyc::InstanceOp>(op)))
+          (isa<pyc::FifoOp>(op) || isa<pyc::AsyncFifoOp>(op) || isa<pyc::AsyncMemNMOp>(op) || isa<pyc::InstanceOp>(op)))
         return false;
       return true;
     };
@@ -3097,7 +3232,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     }
     if (isa<pyc::FifoOp,
             pyc::AsyncFifoOp,
-            pyc::ByteMemOp,
+            pyc::AsyncMemNMOp,
             pyc::SyncMemNMOp,
             pyc::CdcSyncOp,
             pyc::InstanceOp,
@@ -3607,45 +3742,35 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     emitPrimitiveOutputWake(outputs, indent, outputSnapshot);
   };
 
-  auto emitByteMemEvalWithCache =
-      [&](pyc::ByteMemOp mem, llvm::StringRef indent, llvm::StringRef changedAnyVar = llvm::StringRef()) {
-    std::string instName = byteMemInstName.lookup(mem.getOperation());
+  auto emitAsyncMemEvalWithCache =
+      [&](pyc::AsyncMemNMOp mem, llvm::StringRef indent, llvm::StringRef changedAnyVar = llvm::StringRef()) {
+    std::string instName = asyncMemNMInstName.lookup(mem.getOperation());
     std::string changedFlag = instName + "_eval_cache_changed";
-    std::string raddr = nt.get(mem.getRaddr());
-    std::string wvalid = nt.get(mem.getWvalid());
-    std::string waddr = nt.get(mem.getWaddr());
-    std::string wdata = nt.get(mem.getWdata());
-    std::string wstrb = nt.get(mem.getWstrb());
-    llvm::SmallVector<Value> outputs{mem.getRdata()};
+    llvm::SmallVector<Value> outputs(mem.getRdatas().begin(), mem.getRdatas().end());
     std::string outputSnapshot = "_pyc_" + instName + "_output_before";
     emitPrimitiveOutputSnapshots(outputs, indent, outputSnapshot);
     os << indent << "#ifdef PYC_DISABLE_PRIMITIVE_EVAL_CACHE\n";
-    os << indent << instName << ".eval();\n";
+    os << indent << instName << "->eval();\n";
     if (!changedAnyVar.empty())
       os << indent << changedAnyVar << " = true;\n";
     os << indent << "#else\n";
     os << indent << "bool " << changedFlag << " = !" << instName << "_eval_cache_valid;\n";
-    os << indent << "if (!" << changedFlag << " && (" << instName << "_eval_cache_raddr != " << raddr << ")) "
-       << changedFlag << " = true;\n";
-    os << indent << "if (!" << changedFlag << " && (" << instName << "_eval_cache_wvalid != " << wvalid << ")) "
-       << changedFlag << " = true;\n";
-    os << indent << "if (!" << changedFlag << " && (" << instName << "_eval_cache_waddr != " << waddr << ")) "
-       << changedFlag << " = true;\n";
-    os << indent << "if (!" << changedFlag << " && (" << instName << "_eval_cache_wdata != " << wdata << ")) "
-       << changedFlag << " = true;\n";
-    os << indent << "if (!" << changedFlag << " && (" << instName << "_eval_cache_wstrb != " << wstrb << ")) "
-       << changedFlag << " = true;\n";
+    for (unsigned k = 0; k < mem.getRens().size(); ++k) {
+      os << indent << "if (!" << changedFlag << " && (" << instName << "_eval_cache_ren" << k
+         << " != " << nt.get(mem.getRens()[k]) << ")) " << changedFlag << " = true;\n";
+      os << indent << "if (!" << changedFlag << " && (" << instName << "_eval_cache_raddr" << k
+         << " != " << nt.get(mem.getRaddrs()[k]) << ")) " << changedFlag << " = true;\n";
+    }
     os << indent << "if (" << changedFlag << ") {\n";
-    os << indent << "  " << instName << ".eval();\n";
+    os << indent << "  " << instName << "->eval();\n";
     os << indent << "}\n";
     if (!changedAnyVar.empty())
       os << indent << "if (" << changedFlag << ") " << changedAnyVar << " = true;\n";
     os << indent << "if (" << changedFlag << ") {\n";
-    os << indent << "  " << instName << "_eval_cache_raddr = " << raddr << ";\n";
-    os << indent << "  " << instName << "_eval_cache_wvalid = " << wvalid << ";\n";
-    os << indent << "  " << instName << "_eval_cache_waddr = " << waddr << ";\n";
-    os << indent << "  " << instName << "_eval_cache_wdata = " << wdata << ";\n";
-    os << indent << "  " << instName << "_eval_cache_wstrb = " << wstrb << ";\n";
+    for (unsigned k = 0; k < mem.getRens().size(); ++k) {
+      os << indent << "  " << instName << "_eval_cache_ren" << k << " = " << nt.get(mem.getRens()[k]) << ";\n";
+      os << indent << "  " << instName << "_eval_cache_raddr" << k << " = " << nt.get(mem.getRaddrs()[k]) << ";\n";
+    }
     os << indent << "}\n";
     os << indent << instName << "_eval_cache_valid = true;\n";
     os << indent << "#endif\n";
@@ -3705,8 +3830,8 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       emitAsyncFifoEvalWithCache(fifo, indent, changedAnyVar);
       return success();
     }
-    if (auto mem = dyn_cast<pyc::ByteMemOp>(*op)) {
-      emitByteMemEvalWithCache(mem, indent, changedAnyVar);
+    if (auto mem = dyn_cast<pyc::AsyncMemNMOp>(*op)) {
+      emitAsyncMemEvalWithCache(mem, indent, changedAnyVar);
       return success();
     }
     if (auto inst = dyn_cast<pyc::InstanceOp>(*op)) {
@@ -3992,7 +4117,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   // eval(): attempt a single-pass topological netlist schedule; if the graph has
   // cycles, fall back to a bounded fixed-point iteration.
   if (!hasFullTopo) {
-    unsigned numPrims = static_cast<unsigned>(instInfos.size() + fifos.size() + asyncFifos.size() + byteMems.size());
+    unsigned numPrims = static_cast<unsigned>(instInfos.size() + fifos.size() + asyncFifos.size() + asyncMemNMs.size());
 
     std::vector<std::string> primGroupMethods;
     if (numPrims > 0) {
@@ -4030,9 +4155,9 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
         emitAsyncFifoEvalWithCache(fifo, "    ", "_pyc_prim_changed");
         bumpGroup();
       }
-      for (auto mem : byteMems) {
+      for (auto mem : asyncMemNMs) {
         ensureGroup();
-        emitByteMemEvalWithCache(mem, "    ", "_pyc_prim_changed");
+        emitAsyncMemEvalWithCache(mem, "    ", "_pyc_prim_changed");
         bumpGroup();
       }
       if (!primGroupMethods.empty())
@@ -4223,7 +4348,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     }
   } else {
     os << "    eval_comb_pass();\n";
-    unsigned numPrims = static_cast<unsigned>(instInfos.size() + fifos.size() + asyncFifos.size() + byteMems.size());
+    unsigned numPrims = static_cast<unsigned>(instInfos.size() + fifos.size() + asyncFifos.size() + asyncMemNMs.size());
     if (hasSccWorklistPlan && numPrims > 0) {
       os << "    if (_pyc_sim_fast_enable) {\n";
       os << "      #ifndef PYC_DISABLE_SCC_WORKLIST_EVAL\n";
@@ -4491,11 +4616,11 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
                            os << indent << key << ".tick_sample();\n";
                          });
   }
-  for (auto mem : byteMems) {
-    std::string key = byteMemInstName.lookup(mem.getOperation());
+  for (auto mem : asyncMemNMs) {
+    std::string key = asyncMemNMInstName.lookup(mem.getOperation());
     emitStateTickCompute(key, mem->getOperands(), "    ",
                          [&](llvm::StringRef indent) {
-                           os << indent << key << ".tick_sample();\n";
+                           os << indent << key << "->tick_sample();\n";
                          });
   }
   for (auto mem : syncMemNMs) {
@@ -4774,12 +4899,15 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
                        ")::kOutDataChanged",
                    fifo.getOutData());
   }
-  for (auto mem : byteMems) {
-    std::string key = byteMemInstName.lookup(mem.getOperation());
+  for (auto mem : asyncMemNMs) {
+    std::string key = asyncMemNMInstName.lookup(mem.getOperation());
     std::string changed = "_pyc_commit_changed_" + key;
-    os << "    const bool " << changed << " = " << key
-       << ".tick_commit();\n";
-    emitCommitWake(changed, mem.getRdata());
+    os << "    const auto " << changed << " = " << key
+       << "->tick_commit();\n";
+    for (auto [i, rd] : llvm::enumerate(mem.getRdatas()))
+      emitCommitWake(changed + " & (std::remove_reference_t<decltype(*" + key +
+                         ")>::change_mask_t{1} << " + std::to_string(i) + ")",
+                     rd);
   }
   for (auto mem : syncMemNMs) {
     std::string key = syncMemNMInstName.lookup(mem.getOperation());
@@ -4966,6 +5094,29 @@ LogicalResult emitCpp(ModuleOp module, llvm::raw_ostream &os, const CppEmitterOp
   if (resolveCppParallelInstances(opts.parallelInstances) >= 2)
     os << "#include <cpp/pyc_parallel.hpp>\n";
   os << "\n";
+
+  // User-provided class headers for external modules (docs/external-modules.md):
+  // one include per distinct ext symbol, resolved via the build include dirs.
+  {
+    llvm::StringMap<char> extHeaders;
+    for (auto f0 : module.getOps<func::FuncOp>()) {
+      if (f0.isDeclaration())
+        continue;
+      f0.walk([&](pyc::InstanceOp inst) {
+        auto calleeAttr = inst->getAttrOfType<FlatSymbolRefAttr>("callee");
+        if (!calleeAttr)
+          return;
+        if (!module.lookupSymbol<pyc::ExtModuleOp>(calleeAttr.getValue()))
+          return;
+        std::string extName = sanitizeId(calleeAttr.getValue());
+        if (extHeaders.try_emplace(extName).second)
+          os << "#include \"" << extName << ".hpp\"\n";
+      });
+    }
+    if (!extHeaders.empty())
+      os << "\n";
+  }
+
   os << "namespace pyc::gen {\n\n";
 
   // Emit structs in dependency order so submodule types are defined before use.
