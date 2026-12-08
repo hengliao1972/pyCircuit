@@ -34,4 +34,41 @@ if ! grep -q 'pyc.not' "$out"; then
   echo "fail: true-arm chain did not fold with a negated condition" >&2
   exit 1
 fi
+# Shared-suffix chain: a mux with an outside user cuts the spine, giving two
+# chained indexed_selects (the second based on the first, lo = 2).
+shared_out="$ROOT/.pycircuit_out/gates/select_fold/out_select_fold_shared.mlir"
+"$PYC_OPT" --pass-pipeline="$PIPE" \
+  "$ROOT/compiler/mlir/test/select_fold_shared.mlir" -o "$shared_out"
+if grep -q "pyc.mux" "$shared_out"; then
+  echo "fail: shared-suffix chain was not fully folded" >&2
+  exit 1
+fi
+n_idx=$(grep -c "pyc.indexed_select" "$shared_out" || true)
+if [[ "$n_idx" != "2" ]]; then
+  echo "fail: shared-suffix chain must fold to exactly 2 indexed_select (got $n_idx)" >&2
+  exit 1
+fi
+if ! grep -q "lo = 2" "$shared_out"; then
+  echo "fail: outer indexed_select of shared-suffix chain must start at lo = 2" >&2
+  exit 1
+fi
+
+# Unordered keys (1, 0, 2): not a contiguous run, so it must stay a
+# prio_select and must not become an indexed_select table.
+unord_out="$ROOT/.pycircuit_out/gates/select_fold/out_select_fold_unordered.mlir"
+"$PYC_OPT" --pass-pipeline="$PIPE" \
+  "$ROOT/compiler/mlir/test/select_fold_unordered.mlir" -o "$unord_out"
+if grep -q "pyc.mux" "$unord_out"; then
+  echo "fail: unordered-key chain was not folded" >&2
+  exit 1
+fi
+if grep -q "pyc.indexed_select" "$unord_out"; then
+  echo "fail: unordered-key chain must not fold to indexed_select" >&2
+  exit 1
+fi
+if ! grep -Eq 'pyc.prio_select %[0-9]+, \[%[0-9]+, %[0-9]+, %[0-9]+\], \[%[0-9]+, %[0-9]+, %[0-9]+\]' "$unord_out"; then
+  echo "fail: unordered-key chain must fold to a 3-way prio_select" >&2
+  exit 1
+fi
+
 echo "ok: select_fold gates passed"

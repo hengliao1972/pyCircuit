@@ -93,9 +93,10 @@ static bool collectSpine(pyc::MuxOp root, Spine &spine,
   return false;
 }
 
-// True when every sel is eq(shared index, constant key) with a distinct
-// ascending-consecutive key set. Sets lo to the first covered key. The index
-// must be at most 64 bits wide so emitters can compute the key from one word.
+// True when every sel is eq(shared index, constant key) and the keys step
+// down by one from the outermost to the innermost mux. Sets lo to the
+// innermost (smallest) key. The index must be at most 64 bits wide so emitters
+// can compute the key from one word.
 static bool matchIndexKeys(const Spine &spine, Value &index, uint64_t &lo) {
   index = {};
   lo = 0;
@@ -119,10 +120,9 @@ static bool matchIndexKeys(const Spine &spine, Value &index, uint64_t &lo) {
   }
   if (!index || cast<IntegerType>(index.getType()).getWidth() > 64)
     return false;
-  llvm::sort(keys);
-  lo = keys.front();
+  lo = keys.back();
   for (unsigned i = 1; i < keys.size(); ++i)
-    if (keys[i] != lo + i)
+    if (keys[i] + i != keys[0])
       return false;
   return true;
 }
@@ -191,15 +191,31 @@ public:
       Value index;
       uint64_t lo = 0;
       bool table = matchIndexKeys(spine, index, lo);
-      for (auto [i, st] : llvm::enumerate(spine.steps)) {
+      // Cut the spine at every step that has a user besides its spine parent;
+      // each segment selects over the segment inside it, so shared suffixes
+      // stay shared.
+      size_t n = spine.steps.size();
+      SmallVector<size_t> cuts{0};
+      for (size_t i = 1; i < n; ++i) {
+        Operation *parent = spine.steps[i - 1].mux;
+        if (llvm::any_of(spine.steps[i].mux.getResult().getUsers(),
+                         [&](Operation *u) { return u != parent; }))
+          cuts.push_back(i);
+      }
+      Value inner = spine.base;
+      for (size_t k = cuts.size(); k-- > 0;) {
+        size_t s = cuts[k];
+        size_t e = k + 1 < cuts.size() ? cuts[k + 1] : n;
+        pyc::MuxOp head = spine.steps[s].mux;
+        b.setInsertionPoint(head);
+        Operation *repl = buildSelect(
+            b, head, ArrayRef<SpineStep>(spine.steps).slice(s, e - s), inner,
+            index, lo + (n - e), table);
+        head.getResult().replaceAllUsesWith(repl->getResult(0));
+        inner = repl->getResult(0);
+      }
+      for (SpineStep st : spine.steps) {
         pyc::MuxOp m = st.mux;
-        if (i == 0 || !m.getResult().use_empty()) {
-          b.setInsertionPoint(m);
-          Operation *repl = buildSelect(
-              b, m, ArrayRef<SpineStep>(spine.steps).drop_front(i), spine.base,
-              index, lo, table);
-          m.getResult().replaceAllUsesWith(repl->getResult(0));
-        }
         folded.insert(m);
         if (table)
           tableEqs.push_back(m.getSel().getDefiningOp());
