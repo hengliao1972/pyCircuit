@@ -143,3 +143,20 @@ def test_design_emit_mlir_includes_declaration() -> None:
     d = Design(top="top")
     d._ext_module_decls = [parse_manifest(_MANIFEST)]  # what cli.py propagates
     assert "pyc.ext_module @ext_dct8" in d.emit_mlir()
+
+
+def test_comb_cut_parse_and_render(tmp_path: Path) -> None:
+    text = _simple() + '[comb_cut]\na = ["y"]\n'
+    decl = parse_manifest(_write(tmp_path, text))
+    assert decl.comb_cut == (("a", ("y",)),)
+    assert 'comb_cut = {"a" = ["y"]}' in ext_module_mlir(decl)
+    assert "comb_cut" not in ext_module_mlir(parse_manifest(_write(tmp_path, _simple())))
+
+
+@pytest.mark.parametrize(
+    "cut, needle",
+    [('nope = ["y"]', "key 'nope' must be an input port"), ('a = ["zzz"]', "value 'zzz' must be an output port")],
+)
+def test_comb_cut_errors(tmp_path: Path, cut: str, needle: str) -> None:
+    with pytest.raises(DesignError, match=re.escape(needle)):
+        parse_manifest(_write(tmp_path, _simple() + f"[comb_cut]\n{cut}\n"))

@@ -385,7 +385,8 @@ def PYC_ExtModuleOp : PYC_Op<"ext_module", [Symbol]> {
                       TypeAttrOf<FunctionType>:$function_type,
                       OptionalAttr<StrAttr>:$verilog_top,
                       OptionalAttr<ArrayAttr>:$arg_names,
-                      OptionalAttr<ArrayAttr>:$result_names);
+                      OptionalAttr<ArrayAttr>:$result_names,
+                      OptionalAttr<DictionaryAttr>:$comb_cut);
   let hasVerifier = 1;
   let assemblyFormat = "$sym_name attr-dict `:` $function_type";
 }

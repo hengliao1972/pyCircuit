@@ -16,6 +16,8 @@ width = 64          # 1..4096
 name = "out"
 dir = "out"
 width = 64
+[comb_cut]          # 可选：key=输入端口，values=输出端口；表内各对视为中间有寄存器
+in = ["out"]        # 不建同拍组合边（反馈回路不再被判组合环）；未列出的对仍视为组合直通
 [backends.verilog]
 top = "dct8"        # Verilog module 名，缺省 = name
 files = ["dct8.v"]  # 用户 .v，构建时并入 verilator_manifest 的 sources
@@ -32,7 +34,9 @@ pyc.ext_module @ext_dct8 {function_type = (i64, i1) -> (i64), verilog_top = "dct
 %y = pyc.instance %x, %v {callee = @ext_dct8, name = "u_dct"} : (i64, i1) -> i64
 ```
 
-verifier（PYCOps.cpp）：arg_names/result_names 必须与 function_type 的 arity 一致；
+comb_cut 作为 `pyc.ext_module` 的字典属性 `comb_cut = {"in" = ["out"]}` 降到 IR；CombDepGraph（comb-cycle/逻辑深度/调度）按它跳过对应输入→输出边。
+
+verifier（PYCOps.cpp）：key 必须是 arg_names 中的输入端口、values 必须是 result_names 中的输出端口；arg_names/result_names 必须与 function_type 的 arity 一致；
 pyc.instance 的 callee 可指向 func.func 或 pyc.ext_module，操作数/结果类型必须与该签名逐项相同。
 
 ## C++ 组件契约（与生成模块相同的 3 动词）

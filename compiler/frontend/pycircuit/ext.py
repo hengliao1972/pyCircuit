@@ -34,6 +34,7 @@ class ExtModuleDecl:
     cpp_files: tuple[str, ...] = ()
     cpp_header: str = ""
     verilog_files: tuple[str, ...] = ()
+    comb_cut: tuple[tuple[str, tuple[str, ...]], ...] = ()
 
 
 def parse_manifest(path: str | Path) -> ExtModuleDecl:
@@ -75,7 +76,16 @@ def parse_manifest(path: str | Path) -> ExtModuleDecl:
     verilog = backends.get("verilog") or {}
     vfiles = tuple(map(str, verilog.get("files") or ()))
     top = str(verilog.get("top") or "").strip() or name
-    return ExtModuleDecl(name, tuple(ins), tuple(outs), top, files, header, vfiles)
+    cut: list[tuple[str, tuple[str, ...]]] = []
+    for key, vals in sorted((raw.get("comb_cut") or {}).items()):
+        vals = (vals,) if isinstance(vals, str) else tuple(map(str, vals))
+        if key not in {q.name for q in ins}:
+            raise DesignError(f"{p}: [comb_cut] key {key!r} must be an input port")
+        for v in vals:
+            if v not in {q.name for q in outs}:
+                raise DesignError(f"{p}: [comb_cut] value {v!r} must be an output port")
+        cut.append((key, vals))
+    return ExtModuleDecl(name, tuple(ins), tuple(outs), top, files, header, vfiles, tuple(cut))
 
 
 def _mlir_str(s: str) -> str:
@@ -94,6 +104,12 @@ def ext_module_mlir(decl: ExtModuleDecl) -> str:
         attrs.append("arg_names = [" + ", ".join(_mlir_str(p.name) for p in decl.inputs) + "]")
     if decl.outputs:
         attrs.append("result_names = [" + ", ".join(_mlir_str(p.name) for p in decl.outputs) + "]")
+    if decl.comb_cut:
+        attrs.append(
+            "comb_cut = {"
+            + ", ".join(f"{_mlir_str(k)} = [" + ", ".join(map(_mlir_str, v)) + "]" for k, v in decl.comb_cut)
+            + "}"
+        )
     return f"  pyc.ext_module @{decl.name} {{{', '.join(attrs)}}} : {ft}\n"
 
 
