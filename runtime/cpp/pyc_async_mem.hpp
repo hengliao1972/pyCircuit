@@ -153,7 +153,7 @@ public:
       if (enabled) {
         bool wordRead = false;
         if constexpr (kAlignedWordFastPath && DepthBytes >= kWordBytes) {
-          if ((base & (kWordBytes - 1u)) == 0 && base <= DepthBytes - kWordBytes) {
+          if (base <= DepthBytes - kWordBytes) {
             v = Wire<DataWidth>(loadWord(mem_.data() + base));
             wordRead = true;
           }
@@ -214,7 +214,7 @@ public:
       const std::size_t base = latchedWaddr[k];
       bool wordWritten = false;
       if constexpr (kAlignedWordFastPath && DepthBytes >= kWordBytes) {
-        if ((base & (kWordBytes - 1u)) == 0 && base <= DepthBytes - kWordBytes &&
+        if (base <= DepthBytes - kWordBytes &&
             latchedWstrb[k].value() == fullStrbMask()) {
           storeWord(mem_.data() + base, latchedWdata[k].value());
           wordWritten = true;
@@ -307,8 +307,9 @@ private:
     return (std::uint64_t{1} << StrbWidth) - 1;
   }
 
-  // Aligned full-width accesses take one host memcpy; needs little-endian
-  // byte order and a width that fits one word.
+  // In-bounds full-width accesses take one host memcpy; needs little-endian
+  // byte order and a width that fits one word. memcpy handles unaligned
+  // addresses; only accesses crossing the array end keep the byte path.
   static constexpr bool kAlignedWordFastPath =
       (DataWidth <= 64) &&
 #if defined(__BYTE_ORDER__) && defined(__ORDER_LITTLE_ENDIAN__) && (__BYTE_ORDER__ == __ORDER_LITTLE_ENDIAN__)

@@ -137,7 +137,7 @@ void deterministic() {
     f.expectRead("aligned-read");
     idx++;
   }
-  // Misaligned full-width write + read (byte fallback path).
+  // Misaligned in-bounds full-width write + read (word path, any alignment).
   for (std::size_t base = 3; base + 1 <= kDepth; base += kb) {
     std::uint64_t d = pats[(base / kb) % 4] & dm;
     f.write(base, d, kFull);
