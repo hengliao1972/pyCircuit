@@ -892,7 +892,7 @@ static LogicalResult emitProbeManifest(ModuleOp module, llvm::StringRef outPath)
     };
 
     // Decision 0006: mem probes exist and must have stable names (enforced by frontend contract pass).
-    const auto byteMems = collectMemNames([](Operation &op) { return isa<pyc::ByteMemOp>(op); });
+    const auto byteMems = collectMemNames([](Operation &op) { return isa<pyc::AsyncMemNMOp>(op); });
     for (const auto &name : byteMems) {
       ProbeManifestEntry e;
       e.instance_path = canonInstPath;
@@ -1141,7 +1141,7 @@ static LogicalResult emitPrimitivesFile(llvm::StringRef outPath, llvm::StringRef
   static const char *kFiles[] = {
       "pyc_reg.v",
       "pyc_fifo.v",
-      "pyc_byte_mem.v",
+      "pyc_async_mem_nm.v",
       "pyc_sync_mem_nm.v",
       "pyc_async_fifo.v",
       "pyc_cdc_sync.v",

@@ -24,7 +24,7 @@ for header in "${repo_root}"/runtime/cpp/*.hpp; do
 done
 
 for family in pyc_reg.hpp pyc_delay_line.hpp pyc_fifo.hpp pyc_cdc_sync.hpp \
-              pyc_sync_mem.hpp pyc_byte_mem.hpp pyc_async_fifo.hpp; do
+              pyc_sync_mem.hpp pyc_async_mem.hpp pyc_async_fifo.hpp; do
   if [[ ! -f "${repo_root}/runtime/cpp/${family}" ]]; then
     echo "missing component header: runtime/cpp/${family}"
     fail=1

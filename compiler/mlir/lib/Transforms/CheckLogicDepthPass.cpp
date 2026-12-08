@@ -25,7 +25,7 @@ static bool isSequentialOp(Operation *op) {
   return isa<pyc::RegOp,
              pyc::DelayLineOp,
              pyc::FifoOp,
-             pyc::ByteMemOp,
+             pyc::AsyncMemNMOp,
              pyc::SyncMemNMOp,
              pyc::AsyncFifoOp,
              pyc::CdcSyncOp>(op);

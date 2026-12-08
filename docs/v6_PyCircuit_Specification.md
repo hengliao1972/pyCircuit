@@ -491,7 +491,8 @@ circ = compile_cycle_aware(top, eager=True, name="top", hierarchical=True)
 | 前端方法 | MLIR op | 语义 |
 |----------|---------|------|
 | `m.fifo(...)` | `pyc.fifo` | 单时钟 ready/valid FIFO（attr `depth`） |
-| `m.byte_mem(...)` | `pyc.byte_mem` | 异步读、同步写、字节使能存储 |
+| `m.async_mem_nm(...)` | `pyc.async_mem_nm` | 组合读、同步写、字节使能；N 读 × M 写；可选 `init` |
+| `m.async_mem(...)` | `pyc.async_mem_nm` | 上述的 1R1W 简写 |
 | `m.sync_mem_nm(...)` | `pyc.sync_mem_nm` | 同步 N 读 × M 写（读数据打拍；`read_mode` = forward/old） |
 | `m.sync_mem(...)` / `m.sync_mem_dp(...)` | `pyc.sync_mem_nm` | 上述的 1R1W / 2R1W 简写（发射 `read_mode="old"`） |
 | `m.async_fifo(...)` | `pyc.async_fifo` | 双时钟异步 FIFO |
@@ -670,7 +671,7 @@ pycircuit sidecar verify FILE
 | `domain.signal()` + `<<=` / 自动平衡 DFF | `pyc.reg %clk, %rst, %en, %next, %init` |
 | 可赋值 wire | `pyc.wire` + `pyc.assign` |
 | `domain.call()`（层次化） | `pyc.instance`（attr `callee`） |
-| FIFO / mem / CDC | `pyc.fifo / byte_mem / sync_mem / sync_mem_dp / async_fifo / cdc_sync` |
+| FIFO / mem / CDC | `pyc.fifo / async_mem_nm / async_mem / sync_mem / sync_mem_dp / async_fifo / cdc_sync` |
 | 复位有效视图 | `pyc.reset_active` |
 | 断言 | `pyc.assert` |
 
@@ -749,7 +750,7 @@ outs = domain.call(alu, inputs={...}, tier=1)             # 模块级缺省 tier
 | `output(name, value)` | 输出端口 |
 | `const(value, *, width)` | 常量 |
 | `vec(*elems)` / `cat(parts)` | 容器构造 |
-| `fifo / byte_mem / sync_mem / sync_mem_dp / async_fifo / cdc_sync / rv_queue` | 原语 |
+| `fifo / async_mem_nm / async_mem / sync_mem / sync_mem_dp / async_fifo / cdc_sync / rv_queue` | 原语 |
 | `emit_mlir()` | 导出 MLIR |
 
 ### CycleAwareDomain

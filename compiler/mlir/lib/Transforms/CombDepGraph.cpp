@@ -128,11 +128,14 @@ resolveResultTransfer(Operation *op, unsigned resultIndex, ModuleOp module,
       transfer.operandDependencies.push_back({4u, 1});
     return transfer;
   }
-  if (isa<pyc::ByteMemOp>(op)) {
-    // The asynchronous read result depends on both memory state and raddr.
+  if (auto mem = dyn_cast<pyc::AsyncMemNMOp>(op)) {
+    // The asynchronous read result depends on both memory state and its raddr.
     transfer.edgeKind = CombDepEdgeKind::PrimitiveComb;
     transfer.baseDepth = 1;
-    transfer.operandDependencies.push_back({2u, 1});
+    unsigned rp = mem.getRens().size();
+    transfer.operandDependencies.push_back(
+        {static_cast<unsigned>(rp + resultIndex), 0});
+    transfer.operandDependencies.push_back({2u * rp, 1});
     return transfer;
   }
   if (auto instance = dyn_cast<pyc::InstanceOp>(op)) {

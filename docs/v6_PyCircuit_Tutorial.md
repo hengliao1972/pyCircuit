@@ -571,6 +571,14 @@ rdatas = m.sync_mem_nm(clk,
                        depth=64, name="dcache_2r1w")
 rdata0, rdata1 = rdatas
 
+# 组合读、同步写的字节存储（N 读 × M 写）→ pyc.async_mem_nm；init 为地址序字节
+rdatas = m.async_mem_nm(clk,
+                        [raddr0, (ren1, raddr1)],
+                        [(wen0, waddr0, wdata0, strb0),
+                         (wen1, waddr1, wdata1, strb1)],
+                        depth=1024, name="rom", init=rom_bytes)
+rdata0, rdata1 = rdatas
+
 # ready/valid FIFO → pyc.fifo
 in_ready, out_valid, out_data = m.fifo(clk, rst,
                                        in_valid=iv, in_data=idata,

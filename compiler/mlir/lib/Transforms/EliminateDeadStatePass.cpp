@@ -77,16 +77,20 @@ void runEliminateDeadState(func::FuncOp function) {
           toErase.push_back(op);
         return;
       }
-      if (auto mem = dyn_cast<pyc::ByteMemOp>(op)) {
-        // Writes keep state that probes may observe, so an unused read is not
-        // proof of deadness; drop the memory only if it is never written.
-        if (isConstantFalse(mem.getWvalid()))
+      auto isDeadMem = [&](Operation *mem, ValueRange rdatas, ValueRange wvalids) {
+        if (mem->hasAttr("init"))
+          return false;
+        if (!llvm::all_of(rdatas, [](Value v) { return v.use_empty(); }))
+          return false;
+        return llvm::all_of(wvalids, isConstantFalse);
+      };
+      if (auto mem = dyn_cast<pyc::AsyncMemNMOp>(op)) {
+        if (isDeadMem(op, mem.getRdatas(), mem.getWvalids()))
           toErase.push_back(op);
         return;
       }
       if (auto mem = dyn_cast<pyc::SyncMemNMOp>(op)) {
-        // Same as ByteMemOp: drop only when no write port can ever assert.
-        if (llvm::all_of(mem.getWvalids(), isConstantFalse))
+        if (isDeadMem(op, mem.getRdatas(), mem.getWvalids()))
           toErase.push_back(op);
         return;
       }

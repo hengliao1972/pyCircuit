@@ -2291,7 +2291,7 @@ class Circuit(Module):
             **ports,
         ).outputs
 
-    def byte_mem(
+    def async_mem(
         self,
         clk: Signal,
         *,
@@ -2302,19 +2302,72 @@ class Circuit(Module):
         wstrb: Union[Wire, Reg, Signal],
         depth: int,
         name: str,
+        init: bytes | bytearray | list[int] | str | None = None,
     ) -> Wire:
-        rdata = super().byte_mem(
+        rdata = super().async_mem(
             clk,
-            Signal.as_sig(raddr),
-            Signal.as_sig(wvalid),
-            Signal.as_sig(waddr),
-            Signal.as_sig(wdata),
-            Signal.as_sig(wstrb),
+            Wire.as_wire(raddr, m=self),
+            Wire.as_wire(wvalid, m=self),
+            Wire.as_wire(waddr, m=self),
+            Wire.as_wire(wdata, m=self),
+            Wire.as_wire(wstrb, m=self),
             depth=depth,
             name=name,
+            init=init,
         )
         self._record_struct_state_alloc()
         return Wire(self, rdata)
+
+    def async_mem_nm(
+        self,
+        clk: Signal,
+        read_ports: Sequence[
+            Union[
+                Wire,
+                Reg,
+                Signal,
+                tuple[Union[Wire, Reg, Signal], Union[Wire, Reg, Signal]],
+            ]
+        ],
+        write_ports: Sequence[
+            tuple[
+                Union[Wire, Reg, Signal],
+                Union[Wire, Reg, Signal],
+                Union[Wire, Reg, Signal],
+                Union[Wire, Reg, Signal],
+            ]
+        ],
+        *,
+        depth: int,
+        name: str,
+        init: bytes | bytearray | list[int] | str | None = None,
+    ) -> list[Wire]:
+        """N-read x M-write byte-addressed memory returning one Wire per read port."""
+        normalized: list[object] = []
+        for port in read_ports:
+            if isinstance(port, tuple):
+                ren, raddr = port
+                normalized.append((Wire.as_wire(ren, m=self), Wire.as_wire(raddr, m=self)))
+            else:
+                normalized.append(Wire.as_wire(port, m=self))
+        rdatas = super().async_mem_nm(
+            clk,
+            normalized,
+            [
+                (
+                    Wire.as_wire(wvalid, m=self),
+                    Wire.as_wire(waddr, m=self),
+                    Wire.as_wire(wdata, m=self),
+                    Wire.as_wire(wstrb, m=self),
+                )
+                for wvalid, waddr, wdata, wstrb in write_ports
+            ],
+            depth=depth,
+            name=name,
+            init=init,
+        )
+        self._record_struct_state_alloc()
+        return [Wire(self, rdata) for rdata in rdatas]
 
     def sync_mem(
         self,
@@ -2328,6 +2381,7 @@ class Circuit(Module):
         wstrb: Union[Wire, Reg, Signal],
         depth: int,
         name: str,
+        init: bytes | bytearray | list[int] | str | None = None,
     ) -> Wire:
         return self.sync_mem_nm(
             clk,
@@ -2336,6 +2390,7 @@ class Circuit(Module):
             depth=depth,
             name=name,
             read_mode="old",
+            init=init,
         )[0]
 
     def sync_mem_dp(
@@ -2352,6 +2407,7 @@ class Circuit(Module):
         wstrb: Union[Wire, Reg, Signal],
         depth: int,
         name: str,
+        init: bytes | bytearray | list[int] | str | None = None,
     ) -> tuple[Wire, Wire]:
         rdata0, rdata1 = self.sync_mem_nm(
             clk,
@@ -2360,6 +2416,7 @@ class Circuit(Module):
             depth=depth,
             name=name,
             read_mode="old",
+            init=init,
         )
         return rdata0, rdata1
 
@@ -2379,6 +2436,7 @@ class Circuit(Module):
         depth: int,
         name: str,
         read_mode: str = "forward",
+        init: bytes | bytearray | list[int] | str | None = None,
     ) -> list[Wire]:
         """N-read x M-write synchronous memory returning one Wire per read port."""
         rdatas = super().sync_mem_nm(
@@ -2391,6 +2449,7 @@ class Circuit(Module):
             depth=depth,
             name=name,
             read_mode=read_mode,
+            init=init,
         )
         self._record_struct_state_alloc()
         return [Wire(self, rdata) for rdata in rdatas]

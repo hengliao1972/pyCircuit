@@ -353,8 +353,8 @@ public:
         llvm::StringSet<> memNames;
         f.walk([&](Operation *op) {
           llvm::StringRef opKind{};
-          if (isa<pyc::ByteMemOp>(op))
-            opKind = "byte_mem";
+          if (isa<pyc::AsyncMemNMOp>(op))
+            opKind = "async_mem_nm";
           else if (isa<pyc::SyncMemNMOp>(op))
             opKind = "sync_mem_nm";
           else

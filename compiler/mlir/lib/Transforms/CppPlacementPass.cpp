@@ -501,7 +501,7 @@ static bool pinToStruct(Value v) {
   if (isa<pyc::CombOp>(def))
     return true;
   if (isa<pyc::RegOp, pyc::DelayLineOp, pyc::InstanceOp, pyc::FifoOp,
-          pyc::ByteMemOp, pyc::SyncMemNMOp, pyc::AsyncFifoOp,
+          pyc::AsyncMemNMOp, pyc::SyncMemNMOp, pyc::AsyncFifoOp,
           pyc::CdcSyncOp>(def))
     return true;
 
