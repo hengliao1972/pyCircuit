@@ -767,7 +767,7 @@ static LogicalResult emitFunc(func::FuncOp f, raw_ostream &os, const VerilogEmit
         instName = sanitizeId(nameAttr.getValue());
       if (auto shortAttr = op->getAttrOfType<StringAttr>("short_name"))
         instName = sanitizeId(shortAttr.getValue());
-      instName = nt.unique(instName);
+      instName = nt.unique(instName + "__inst");
 
       std::vector<std::string> inConn;
       std::vector<std::string> outConn;
@@ -1013,7 +1013,7 @@ LogicalResult emitVerilog(ModuleOp module, llvm::raw_ostream &os, const VerilogE
   if (opts.includePrimitives) {
     os << "`include \"pyc_reg.v\"\n";
     os << "`include \"pyc_fifo.v\"\n\n";
-    os << "`include \"pyc_byte_mem.v\"\n\n";
+    os << "`include \"pyc_async_mem_nm.v\"\n\n";
     os << "`include \"pyc_sync_mem_nm.v\"\n";
     os << "`include \"pyc_async_fifo.v\"\n";
     os << "`include \"pyc_cdc_sync.v\"\n\n";
