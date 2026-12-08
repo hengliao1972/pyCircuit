@@ -11,6 +11,7 @@ from .api_contract import FRONTEND_CONTRACT
 from .data import Data
 from .dsl import Module
 from .jit_cache import get_structural_metrics
+from .vector_lower import port_mlir_type
 
 if TYPE_CHECKING:
     from .hw import Circuit
@@ -394,12 +395,24 @@ class Design:
         for cm in self._mods.values():
             parts.append(cm.mod.emit_func_mlir())
             parts.append("\n")
+        # External black-box module declarations (docs/external-modules.md).
+        ext_decls = getattr(self, "_ext_module_decls", None)
+        if ext_decls:
+            from .ext import ext_module_mlir
+
+            parts.extend(ext_module_mlir(decl) for decl in ext_decls)
         parts.append("}\n")
         return "".join(parts)
 
     def emit_module_mlir_map(self) -> dict[str, str]:
         """Emit deterministic single-module `.pyc` MLIR text per compiled symbol."""
         out: dict[str, str] = {}
+        # External black-box declarations keep every module .pyc standalone.
+        ext_text = ""
+        if getattr(self, "_ext_module_decls", None):
+            from .ext import ext_module_mlir
+
+            ext_text = "".join(ext_module_mlir(d) for d in self._ext_module_decls)
         for sym in sorted(self._mods.keys()):
             cm = self._mods[sym]
             body = cm.mod.emit_func_mlir()
@@ -411,6 +424,7 @@ class Design:
                 f'module attributes {{pyc.top = @{sym}, pyc.frontend.contract = "{FRONTEND_CONTRACT}"}} {{\n'
                 + "".join(dep_decls)
                 + body
+                + ext_text
                 + "\n}\n"
             )
         return out
@@ -423,10 +437,10 @@ class Design:
 
     @staticmethod
     def _emit_dep_decl_mlir(cm: CompiledModule) -> str:
-        args_sig = ", ".join(str(t) for t in cm.arg_types)
+        args_sig = ", ".join(str(port_mlir_type(t)) for t in cm.arg_types)
         sig = f"({args_sig})"
         if cm.result_types:
-            sig += f" -> ({', '.join(str(t) for t in cm.result_types)})"
+            sig += f" -> ({', '.join(str(port_mlir_type(t)) for t in cm.result_types)})"
         kind = _kind_of(cm.fn)
         inline = "true" if _inline_of(cm.fn) else "false"
         base = _base_name(cm.fn)
