@@ -47,15 +47,15 @@ frontend 为平衡周期插入的 `_v5_bal_*` 串行寄存器链，在 C++ model
 ## 5. Observation demand
 
 delay-line 化之后，大量保留的名字会造成额外的 probe 注册与每拍抄写开销。
-`pyc-apply-observation-demand`（`--observe-named=demand`，默认）把**未被需求**的
-`pyc.name` 标成懒查找：
+`pyc-apply-observation-demand` 按观测需求处理 `pyc.name`：
 
 - 需求集合：`@probe` 的 source、trace codegen plan 选中的字段、带
   `debug_keep/observable/probe*/trace*` 的 IR 属性。
-- 其余名字写 `pyc.observe_lazy`，并在存储上挂 `pyc.lazy_probe_slices` /
+- probe 认领的 ≤64b 标量写 `pyc.observe_lazy`，并在存储上挂 `pyc.lazy_probe_slices` /
   `pyc.lazy_probe_wires`；emitter 用 `addRegLazySlice/addRegLazyTap/addWire` 注册，
   `findByPath` 仍可按名读，但不钉 struct 成员、不每拍抄。
-- `--observe-named=all`：所有非 cycle_balance 名字保持急切（调试用）。
+- 未被认领的名字删除 `pyc.name`，alias op 叶出（RAUW 到非 alias 源），
+  下游折叠看到未切断的链。
 
 ## 6. Trace codegen plan
 
