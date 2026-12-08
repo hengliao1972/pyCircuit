@@ -65,25 +65,29 @@ static bool collectSpine(pyc::MuxOp root, Spine &spine,
   while (cur && !folded.count(cur) && seen.insert(cur).second) {
     if (!cur.getSel().getType().isInteger(1))
       return false;
-    spine.steps.push_back({cur, false});
-    Value bNext = cur.getB();
+    // Alias results are transparent renames; mux chains in module-port
+    // wrappers are routinely cut by them.
+    Value bNext = resolveIndex(cur.getB());
     Operation *bDef = bNext.getDefiningOp();
     auto bMux = bDef ? dyn_cast<pyc::MuxOp>(bDef) : pyc::MuxOp();
     pyc::MuxOp next;
+    bool flip = false;
     if (bMux && !folded.count(bMux)) {
       next = bMux;
     } else {
-      Value aNext = cur.getA();
+      Value aNext = resolveIndex(cur.getA());
       Operation *aDef = aNext.getDefiningOp();
       auto aMux = aDef ? dyn_cast<pyc::MuxOp>(aDef) : pyc::MuxOp();
       if (aMux && !folded.count(aMux)) {
         next = aMux;
-        spine.steps.back().flip = true;
+        flip = true;
       } else {
-        spine.base = cur.getB();
+        spine.steps.push_back({cur, false});
+        spine.base = bNext;
         return spine.steps.size() >= 2;
       }
     }
+    spine.steps.push_back({cur, flip});
     cur = next;
   }
   return false;
