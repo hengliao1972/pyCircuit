@@ -61,6 +61,14 @@ struct ext_dct8 {                 // 类名 = [module].name
 运行时每周期 posedge 与 negedge 各调一次 `tick_sample()`/`tick_commit()`，必须自己
 记录上次 clk、只在 0→1 沿推进（`rst` 按同步复位处理）。
 
+## 仅提供 Verilog
+
+清单没有 `[backends.cpp]`、只有 `[backends.verilog].files` 时，`pycircuit build` 用 Verilator
+`--cc` 把 Verilog 编成 C++ 模型，并生成同名适配类（3 动词 ABI）：`eval()` 驱动数据输入并求值，`tick_sample()` 锁存数据输入，
+`tick_commit()` 写入时钟并求值（上升/下降沿各一次，保留 Verilator 边沿语义）。构建时校验清单端口与
+Verilog 顶层的名字/方向/位宽，不一致报 `DesignError`；需要 verilator ≥ 5。>64 位端口按 32 位字与 `Wire` 互转。
+Verilog 内部有寄存器的模块需自行写 `[comb_cut]`。不支持 inout、多时钟、DPI。示例见 `designs/examples/ext_dct8_vl/`、`ext_acc128_vl/`。
+
 ## 双后端与运行
 
 - **C++**：`[backends.cpp].files` 由 `pycircuit build` 发现后写入 `ext_sources` 并进链接。

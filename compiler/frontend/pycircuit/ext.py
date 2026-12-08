@@ -35,6 +35,7 @@ class ExtModuleDecl:
     cpp_header: str = ""
     verilog_files: tuple[str, ...] = ()
     comb_cut: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    cpp_auto: bool = False  # no [backends.cpp] but Verilog files: C++ model is verilated
 
 
 def parse_manifest(path: str | Path) -> ExtModuleDecl:
@@ -85,7 +86,7 @@ def parse_manifest(path: str | Path) -> ExtModuleDecl:
             if v not in {q.name for q in outs}:
                 raise DesignError(f"{p}: [comb_cut] value {v!r} must be an output port")
         cut.append((key, vals))
-    return ExtModuleDecl(name, tuple(ins), tuple(outs), top, files, header, vfiles, tuple(cut))
+    return ExtModuleDecl(name, tuple(ins), tuple(outs), top, files, header, vfiles, tuple(cut), "cpp" not in backends and bool(vfiles))
 
 
 def _mlir_str(s: str) -> str:
