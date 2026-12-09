@@ -51,7 +51,8 @@ module pyc_async_mem_nm #(
     end
     if (INIT_LEN > 0) begin
       for (init_i = 0; init_i < DEPTH; init_i = init_i + 1)
-        mem[init_i] = INIT_DATA[init_i*8 +: 8];
+        if (init_i < INIT_LEN)
+          mem[init_i] = INIT_DATA[init_i*8 +: 8];
     end
   end
 

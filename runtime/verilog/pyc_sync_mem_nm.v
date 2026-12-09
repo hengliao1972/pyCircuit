@@ -32,6 +32,8 @@ module pyc_sync_mem_nm #(
   localparam STRB_WIDTH = (DATA_WIDTH + 7) / 8;
   localparam LAST_LANE_BITS = (DATA_WIDTH % 8 == 0) ? 8 : DATA_WIDTH % 8;
   localparam ENTRY_BYTES = (DATA_WIDTH + 7) / 8;
+  // INIT_DATA zero-extended by one entry: a short or partial init reads 0, not X.
+  localparam [((INIT_LEN > 0) ? INIT_LEN*8 : 8)+DATA_WIDTH-1:0] INIT_EXT = {{DATA_WIDTH{1'b0}}, INIT_DATA};
 
   reg [DATA_WIDTH-1:0] mem [0:DEPTH-1];
 
@@ -44,7 +46,8 @@ module pyc_sync_mem_nm #(
 `endif
     if (INIT_LEN > 0) begin
       for (init_i = 0; init_i < DEPTH; init_i = init_i + 1)
-        mem[init_i] = INIT_DATA[init_i*ENTRY_BYTES*8 +: DATA_WIDTH];
+        if (init_i*ENTRY_BYTES < INIT_LEN)
+          mem[init_i] = INIT_EXT[init_i*ENTRY_BYTES*8 +: DATA_WIDTH];
     end
   end
 
@@ -56,10 +59,10 @@ module pyc_sync_mem_nm #(
         for (i = 0; i < STRB_WIDTH - 1; i = i + 1)
           if (wstrbs[k*STRB_WIDTH + i])
             mem[waddrs[k*ADDR_WIDTH +: ADDR_BITS]][8*i +: 8]
-              <= wdatas[k*DATA_WIDTH +: DATA_WIDTH][8*i +: 8];
+              <= wdatas[k*DATA_WIDTH + 8*i +: 8];
         if (wstrbs[k*STRB_WIDTH + STRB_WIDTH-1])
           mem[waddrs[k*ADDR_WIDTH +: ADDR_BITS]][8*(STRB_WIDTH-1) +: LAST_LANE_BITS]
-            <= wdatas[k*DATA_WIDTH +: DATA_WIDTH][8*(STRB_WIDTH-1) +: LAST_LANE_BITS];
+            <= wdatas[k*DATA_WIDTH + 8*(STRB_WIDTH-1) +: LAST_LANE_BITS];
       end
     end
 
