@@ -203,10 +203,18 @@ public:
           cuts.push_back(i);
       }
       Value inner = spine.base;
+      SmallVector<pyc::MuxOp, 8> replaced;
       for (size_t k = cuts.size(); k-- > 0;) {
         size_t s = cuts[k];
         size_t e = k + 1 < cuts.size() ? cuts[k + 1] : n;
         pyc::MuxOp head = spine.steps[s].mux;
+        // A one-step segment is a plain two-way mux; leave it in place.
+        if (e - s == 1) {
+          inner = head.getResult();
+          continue;
+        }
+        for (size_t i = s; i < e; ++i)
+          replaced.push_back(spine.steps[i].mux);
         b.setInsertionPoint(head);
         Operation *repl = buildSelect(
             b, head, ArrayRef<SpineStep>(spine.steps).slice(s, e - s), inner,
@@ -214,8 +222,7 @@ public:
         head.getResult().replaceAllUsesWith(repl->getResult(0));
         inner = repl->getResult(0);
       }
-      for (SpineStep st : spine.steps) {
-        pyc::MuxOp m = st.mux;
+      for (pyc::MuxOp m : replaced) {
         folded.insert(m);
         if (table)
           tableEqs.push_back(m.getSel().getDefiningOp());

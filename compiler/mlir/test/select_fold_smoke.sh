@@ -71,4 +71,31 @@ if ! grep -Eq 'pyc.prio_select %[0-9]+, \[%[0-9]+, %[0-9]+, %[0-9]+\], \[%[0-9]+
   exit 1
 fi
 
+# A cut that leaves one step keeps that plain two-way mux: a select only
+# replaces a segment with at least two conditions.
+pair_out="$ROOT/.pycircuit_out/gates/select_fold/out_select_fold_pair.mlir"
+"$PYC_OPT" --pass-pipeline="$PIPE" \
+  "$ROOT/compiler/mlir/test/select_fold_pair.mlir" -o "$pair_out"
+n_mux=$(grep -c "pyc.mux" "$pair_out" || true)
+if [[ "$n_mux" != "2" ]]; then
+  echo "fail: one-step segments must stay as pyc.mux (got $n_mux mux)" >&2
+  exit 1
+fi
+if ! grep -Eq 'pyc.indexed_select %[A-Za-z0-9]+, %[0-9]+, \[%[0-9]+, %[0-9]+, %[0-9]+\] \{lo = 0 : i64\}' "$pair_out"; then
+  echo "fail: inner steps of the cut eq-key chain must fold to a 3-arm indexed_select" >&2
+  exit 1
+fi
+if ! grep -Eq 'pyc.prio_select %[0-9]+, \[%arg[0-9]+, %arg[0-9]+, %arg[0-9]+\], \[%[0-9]+, %[0-9]+, %[0-9]+\]' "$pair_out"; then
+  echo "fail: inner steps of the cut when-chain must fold to a 3-way prio_select" >&2
+  exit 1
+fi
+
+# No select may carry a single-element list anywhere.
+for f in "$out" "$shared_out" "$unord_out" "$pair_out"; do
+  if grep -E 'pyc\.(prio|indexed)_select .*\[[^],]*\]' "$f" >/dev/null; then
+    echo "fail: two-way choice must stay a pyc.mux, not a one-element select ($f)" >&2
+    exit 1
+  fi
+done
+
 echo "ok: select_fold gates passed"
