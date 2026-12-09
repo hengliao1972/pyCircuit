@@ -78,6 +78,28 @@ int main() {
     puts("FAIL init");
     return 1;
   }
+  // A write is sampled once per rising edge: a counter kept in memory
+  // advances by one per cycle under two-phase clocking.
+  Wire<1> cclk{0}, cr{1}, cwv{1};
+  Wire<5> caddr{0};
+  Wire<64> crd{0}, cwd{0};
+  Wire<8> cst{0xFF};
+  const pyc::cpp::Wire<1> *crens[] = {&cr};
+  const pyc::cpp::Wire<5> *craddrs[] = {&caddr};
+  pyc::cpp::Wire<64> *crdatas[] = {&crd};
+  const pyc::cpp::Wire<1> *cwvs[] = {&cwv};
+  const pyc::cpp::Wire<5> *cwaddrs[] = {&caddr};
+  const pyc::cpp::Wire<64> *cwdatas[] = {&cwd};
+  const pyc::cpp::Wire<8> *cwstrbs[] = {&cst};
+  pyc::cpp::pycSyncMemNM<5, 64, 32, 1, 1> cm(cclk, crens, craddrs, crdatas, cwvs, cwaddrs, cwdatas, cwstrbs);
+  for (unsigned i = 0; i < 16; ++i) {
+    cwd = Wire<64>{crd.value() + 1};
+    cclk = Wire<1>{1}; cm.tick_sample(); cm.tick_commit();
+    cwd = Wire<64>{crd.value() + 1};
+    cclk = Wire<1>{0}; cm.tick_sample(); cm.tick_commit();
+  }
+  if (crd.value() != 16) { printf("FAIL posedge counter: %lx\n",(unsigned long)crd.value()); return 1; }
+
   puts("SYNC_MEM_NM_TEST_OK");
   return 0;
 }
