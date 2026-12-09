@@ -53,9 +53,12 @@ int main() {
   ra1 = Wire<5>{8};
   m.eval();
   assert(rd0.value() == 0u); // pre-write
+  clk = Wire<1>{1};
   m.tick_sample();
   m.tick_commit();
   m.eval();
+  clk = Wire<1>{0};
+  m.tick_sample();
   assert(rd0.value() == 0xBBBBBBBBu);
   assert(rd1.value() == 0xBBBBBBBBu);
 
@@ -70,9 +73,12 @@ int main() {
   ra1 = Wire<5>{12};
   m.eval();
   assert(rd0.value() == 0u);
+  clk = Wire<1>{1};
   m.tick_sample();
   m.tick_commit();
   m.eval();
+  clk = Wire<1>{0};
+  m.tick_sample();
   assert(rd0.value() == 0x00003300u);
 
   // ren gates a combinational read to 0.
@@ -89,6 +95,37 @@ int main() {
   ra0 = Wire<5>{31};
   m.eval();
   assert(rd0.value() == 0u);
+
+  // A write is sampled once per rising edge: a counter kept in memory
+  // advances by one per cycle under two-phase clocking.
+  Wire<1> cclk{0}, cr{1}, cwv{1};
+  Wire<5> caddr{0};
+  Wire<32> crd{0}, cwd{0};
+  Wire<4> cst{0xF};
+  const Wire<1> *crens[] = {&cr};
+  const Wire<5> *craddrs[] = {&caddr};
+  Wire<32> *crdatas[] = {&crd};
+  const Wire<1> *cwvs[] = {&cwv};
+  const Wire<5> *cwaddrs[] = {&caddr};
+  const Wire<32> *cwdatas[] = {&cwd};
+  const Wire<4> *cwstrbs[] = {&cst};
+  pycAsyncMemNM<5, 32, 32, 1, 1> cnt(cclk, crens, craddrs, crdatas, cwvs, cwaddrs, cwdatas, cwstrbs);
+  auto settle = [&] {
+    cnt.eval();
+    cwd = Wire<32>{crd.value() + 1};
+  };
+  for (unsigned i = 0; i < 16; ++i) {
+    settle();
+    cclk = Wire<1>{1};
+    cnt.tick_sample();
+    cnt.tick_commit();
+    settle();
+    cclk = Wire<1>{0};
+    cnt.tick_sample();
+    cnt.tick_commit();
+  }
+  settle();
+  assert(crd.value() == 16);
 
   puts("ASYNC_MEM_NM_TEST_OK");
   return 0;

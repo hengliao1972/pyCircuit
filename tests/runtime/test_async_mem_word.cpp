@@ -75,6 +75,13 @@ struct Fixture {
   M m{clk, rens, raddrs, rdatas, wvalids, waddrs, wdatas, wstrbs};
   std::vector<std::uint8_t> ref = std::vector<std::uint8_t>(Depth, 0u);
 
+  void tick() {
+    clk = Wire<1>(0);
+    m.tick_sample();
+    clk = Wire<1>(1);
+    m.tick_sample();
+  }
+
   std::uint64_t read(std::size_t base) {
     raddr = Wire<16>(static_cast<std::uint64_t>(base));
     m.eval();
@@ -86,7 +93,7 @@ struct Fixture {
     waddr = Wire<16>(static_cast<std::uint64_t>(base));
     wdata = Wire<DataWidth>(data);
     wstrb = Wire<Strb>(static_cast<std::uint64_t>(strb));
-    m.tick_sample();
+    tick();
     m.tick_commit();
     wvalid = Wire<1>(0);
   }
@@ -198,7 +205,7 @@ void sameCycle() {
   f.wdata = Wire<DataWidth>(dm);
   f.wstrb = Wire<DataWidth / 8>(kFull);
   f.raddr = Wire<16>(0);
-  f.m.tick_sample();
+  f.tick();
   refWrite<DataWidth>(f.ref, 0, dm, kFull);
   auto changed = f.m.tick_commit();
   if (f.rdata.value() != refRead<DataWidth>(f.ref, 0)) {
@@ -219,7 +226,7 @@ void sameCycle() {
   f.wdata = Wire<DataWidth>(0x0102030405060708ull & dm);
   f.wstrb = Wire<DataWidth / 8>(pstrb);
   f.raddr = Wire<16>(kb);
-  f.m.tick_sample();
+  f.tick();
   refWrite<DataWidth>(f.ref, kb + 1, 0x0102030405060708ull & dm, pstrb);
   f.m.tick_commit();
   if (f.rdata.value() != refRead<DataWidth>(f.ref, kb)) {
@@ -290,7 +297,7 @@ void fuzz() {
     f.wdata = Wire<DataWidth>(data);
     f.wstrb = Wire<DataWidth / 8>(strb);
     f.raddr = Wire<16>(static_cast<std::uint64_t>(rd));
-    f.m.tick_sample();
+    f.tick();
     if (doWrite)
       refWrite<DataWidth>(f.ref, base, data, strb);
     f.m.tick_commit();
