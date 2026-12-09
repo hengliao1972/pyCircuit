@@ -252,6 +252,8 @@ jobs:
           PYC_OPT="$PYC_TOOLCHAIN_ROOT/bin/pyc-opt" \
             bash compiler/mlir/test/mem_nm_verify_smoke.sh
           PYC_OPT="$PYC_TOOLCHAIN_ROOT/bin/pyc-opt" \
+            bash compiler/mlir/test/ext_comb_cut_smoke.sh
+          PYC_OPT="$PYC_TOOLCHAIN_ROOT/bin/pyc-opt" \
             bash compiler/mlir/test/eliminate_wires_layout_smoke.sh
           PYC_OPT="$PYC_TOOLCHAIN_ROOT/bin/pyc-opt" \
             bash compiler/mlir/test/fuse_comb_observe_smoke.sh

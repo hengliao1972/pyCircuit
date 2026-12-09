@@ -1049,6 +1049,30 @@ LogicalResult ExtModuleOp::verify() {
     return emitOpError("arg_names arity must match input count");
   if (auto names = getResultNames(); names && names->size() != ft.getNumResults())
     return emitOpError("result_names arity must match result count");
+  if (auto cut = getCombCut()) {
+    auto argNames = getArgNames();
+    auto resultNames = getResultNames();
+    auto has = [](std::optional<ArrayAttr> names, StringRef s) {
+      if (!names)
+        return false;
+      return llvm::any_of(*names, [&](Attribute a) {
+        auto str = dyn_cast<StringAttr>(a);
+        return str && str.getValue() == s;
+      });
+    };
+    for (NamedAttribute entry : *cut) {
+      if (!has(argNames, entry.getName().getValue()))
+        return emitOpError("comb_cut key must name an input port: ") << entry.getName().getValue();
+      auto outs = dyn_cast<ArrayAttr>(entry.getValue());
+      if (!outs)
+        return emitOpError("comb_cut value must be an array of output port names");
+      for (Attribute o : outs) {
+        auto str = dyn_cast<StringAttr>(o);
+        if (!str || !has(resultNames, str.getValue()))
+          return emitOpError("comb_cut value must name an output port: ") << o;
+      }
+    }
+  }
   return success();
 }
 
