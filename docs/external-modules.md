@@ -8,6 +8,7 @@
 ```toml
 [module]
 name = "ext_dct8"   # 全局唯一；即 C++ 类名与头文件名（ext_dct8.hpp）
+auto_cut_comb = true  # 可选：用 Yosys 分析 [backends.verilog] 文件，把无同拍组合路径的 输入→输出 对并入 comb_cut
 [[ports]]           # 每端口一条，顺序即端口顺序；dir ∈ in|out|clock|reset
 name = "in"
 dir = "in"
@@ -18,7 +19,6 @@ dir = "out"
 width = 64
 [comb_cut]          # 可选：key=输入端口，values=输出端口；表内各对视为中间有寄存器
 in = ["out"]        # 不建同拍组合边（反馈回路不再被判组合环）；未列出的对仍视为组合直通
-auto = true         # 可选：用 Yosys 分析 [backends.verilog] 文件，把无同拍组合路径的 输入→输出 对并入 comb_cut
 [backends.verilog]
 top = "dct8"        # Verilog module 名，缺省 = name
 files = ["dct8.v"]  # 用户 .v，构建时并入 verilator_manifest 的 sources
@@ -35,7 +35,7 @@ pyc.ext_module @ext_dct8 {function_type = (i64, i1) -> (i64), verilog_top = "dct
 %y = pyc.instance %x, %v {callee = @ext_dct8, name = "u_dct"} : (i64, i1) -> i64
 ```
 
-`auto = true` 时前端调用 Yosys（`hierarchy -top; flatten; proc; memory -nomap`）分析这些 Verilog：对每个输出端口求同拍组合依赖的输入集合，不在集合内的 输入→输出 对自动并入 comb_cut，与手写项取并集；`auto` 缺省为 false。判定只切确定没有同拍路径的对：寄存器 Q 不依赖同拍的 D/时钟/使能/同步复位，但异步复位、异步装载输入到 Q 仍算依赖；同步读口与写口不建边，异步读口只依赖读地址/读使能，写口异步时整个存储器按依赖全部输入处理；latch、三态等其余单元按全部输入→全部输出处理。Verilog 顶层端口（名与位宽）须与 `[[ports]]` 一致。无法分析时（PATH 中无 yosys、Yosys 报错、端口不一致、含 inout 或 `$anyconst` 类单元）不并入任何对并打印 `WARNING`，保持全直通。
+`[module] auto_cut_comb = true` 时前端调用 Yosys（`hierarchy -top; flatten; proc; memory -nomap`）分析这些 Verilog：对每个输出端口求同拍组合依赖的输入集合，不在集合内的 输入→输出 对自动并入 comb_cut，与 `[comb_cut]` 手写项取并集；缺省为 false。判定只切确定没有同拍路径的对：寄存器 Q 不依赖同拍的 D/时钟/使能/同步复位，但异步复位、异步装载输入到 Q 仍算依赖；同步读口与写口不建边，异步读口只依赖读地址/读使能，写口异步时整个存储器按依赖全部输入处理；latch、三态等其余单元按全部输入→全部输出处理。Verilog 顶层端口（名与位宽）须与 `[[ports]]` 一致。无法分析时（PATH 中无 yosys、Yosys 报错、端口不一致、含 inout 或 `$anyconst` 类单元）不并入任何对并打印 `WARNING`，保持全直通。
 
 comb_cut 作为 `pyc.ext_module` 的字典属性 `comb_cut = {"in" = ["out"]}` 降到 IR；CombDepGraph（comb-cycle/逻辑深度/调度）按它跳过对应输入→输出边。
 

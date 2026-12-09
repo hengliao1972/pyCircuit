@@ -1,4 +1,4 @@
-"""[comb_cut] auto: input->output combinational dependency derived from ext Verilog."""
+"""[module] auto_cut_comb: input->output combinational dependency derived from ext Verilog."""
 
 from __future__ import annotations
 
@@ -9,6 +9,7 @@ from pathlib import Path
 
 import pytest
 from pycircuit import ext_comb
+from pycircuit.design import DesignError
 from pycircuit.ext import ext_module_mlir, parse_manifest
 
 _ROOT = Path(__file__).resolve().parents[1]
@@ -45,9 +46,11 @@ endmodule
 _ACC_PORTS = [("clk", "clock", 1), ("rst", "reset", 1), ("d", "in", 8), ("q", "out", 8), ("y", "out", 8)]
 
 
-def _manifest(tmp_path: Path, verilog: str, ports: list[tuple[str, str, int]], cut: str = "", name: str = "m") -> Path:
+def _manifest(
+    tmp_path: Path, verilog: str, ports: list[tuple[str, str, int]], cut: str = "", name: str = "m", auto: bool = False
+) -> Path:
     (tmp_path / "m.v").write_text(verilog)
-    text = f'[module]\nname = "{name}"\n'
+    text = f'[module]\nname = "{name}"\n' + (f"auto_cut_comb = {str(auto).lower()}\n" if auto else "")
     text += "".join(f'[[ports]]\nname = "{n}"\ndir = "{d}"\nwidth = {w}\n' for n, d, w in ports)
     m = tmp_path / "m.toml"
     m.write_text(text + f'[backends.verilog]\ntop = "{name}"\nfiles = ["m.v"]\n' + cut)
@@ -139,13 +142,13 @@ endmodule
 
 @needs_yosys
 def test_auto_derives_registered_pairs(tmp_path: Path) -> None:
-    cut = parse_manifest(_manifest(tmp_path, _ACC, _ACC_PORTS, "[comb_cut]\nauto = true\n")).comb_cut
+    cut = parse_manifest(_manifest(tmp_path, _ACC, _ACC_PORTS, auto=True)).comb_cut
     assert cut == (("clk", ("q", "y")), ("d", ("q",)), ("rst", ("q", "y")))
 
 
 @needs_yosys
 def test_auto_merges_with_manual(tmp_path: Path) -> None:
-    cut = parse_manifest(_manifest(tmp_path, _ACC, _ACC_PORTS, '[comb_cut]\nauto = true\nd = ["y"]\n')).comb_cut
+    cut = parse_manifest(_manifest(tmp_path, _ACC, _ACC_PORTS, '[comb_cut]\nd = ["y"]\n', auto=True)).comb_cut
     assert dict(cut)["d"] == ("q", "y")
 
 
@@ -155,13 +158,13 @@ def test_unused_input_is_cut(tmp_path: Path) -> None:
     ext.mkdir()
     for name in ("ext_dct8.toml", "dct8.v"):
         text = (_ROOT / "designs/examples/ext_dct8/ext" / name).read_text()
-        (ext / name).write_text(text.replace("[backends.verilog]", "[comb_cut]\nauto = true\n[backends.verilog]"))
+        (ext / name).write_text(text.replace('name = "ext_dct8"\n', 'name = "ext_dct8"\nauto_cut_comb = true\n'))
     assert parse_manifest(ext / "ext_dct8.toml").comb_cut == (("valid", ("out",)),)
 
 
 @needs_yosys
 def test_path_with_spaces(tmp_path: Path) -> None:
-    _manifest(tmp_path, _ACC, _ACC_PORTS, "[comb_cut]\nauto = true\n")
+    _manifest(tmp_path, _ACC, _ACC_PORTS, auto=True)
     spaced = tmp_path / "ext dir"
     spaced.mkdir()
     for name in ("m.toml", "m.v"):
@@ -173,16 +176,23 @@ def test_auto_off_by_default(tmp_path: Path) -> None:
     assert parse_manifest(_manifest(tmp_path, _ACC, _ACC_PORTS)).comb_cut == ()
 
 
+def test_auto_cut_comb_must_be_boolean(tmp_path: Path) -> None:
+    m = _manifest(tmp_path, _ACC, _ACC_PORTS, auto=True)
+    m.write_text(m.read_text().replace("auto_cut_comb = true", 'auto_cut_comb = "yes"'))
+    with pytest.raises(DesignError, match="auto_cut_comb must be a boolean"):
+        parse_manifest(m)
+
+
 def test_without_yosys_nothing_is_cut(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture) -> None:
     monkeypatch.setattr(shutil, "which", lambda _: None)
-    m = _manifest(tmp_path, _ACC, _ACC_PORTS, "[comb_cut]\nauto = true\n")
+    m = _manifest(tmp_path, _ACC, _ACC_PORTS, auto=True)
     assert parse_manifest(m).comb_cut == ()
     assert "yosys not found" in capsys.readouterr().err
 
 
 def test_without_verilog_nothing_is_cut(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
-    text = _manifest(tmp_path, _ACC, _ACC_PORTS).read_text()
-    (tmp_path / "m.toml").write_text(text.replace('files = ["m.v"]', 'files = []') + "[comb_cut]\nauto = true\n")
+    text = _manifest(tmp_path, _ACC, _ACC_PORTS, auto=True).read_text()
+    (tmp_path / "m.toml").write_text(text.replace('files = ["m.v"]', 'files = []'))
     assert parse_manifest(tmp_path / "m.toml").comb_cut == ()
     assert "no [backends.verilog] files" in capsys.readouterr().err
 
@@ -190,7 +200,7 @@ def test_without_verilog_nothing_is_cut(tmp_path: Path, capsys: pytest.CaptureFi
 @needs_yosys
 def test_ports_differing_from_manifest_are_not_cut(tmp_path: Path, capsys: pytest.CaptureFixture) -> None:
     extra = _ACC_PORTS + [("spare", "in", 1)]
-    m = _manifest(tmp_path, _ACC, extra, "[comb_cut]\nauto = true\n")
+    m = _manifest(tmp_path, _ACC, extra, auto=True)
     assert parse_manifest(m).comb_cut == ()
     assert "Verilog ports differ from the manifest" in capsys.readouterr().err
 
@@ -200,7 +210,7 @@ def test_elaboration_runs_once_per_content(tmp_path: Path, monkeypatch: pytest.M
     calls = []
     run = subprocess.run
     monkeypatch.setattr(subprocess, "run", lambda *a, **k: (calls.append(a), run(*a, **k))[1])
-    m = _manifest(tmp_path, _ACC, _ACC_PORTS, "[comb_cut]\nauto = true\n")
+    m = _manifest(tmp_path, _ACC, _ACC_PORTS, auto=True)
     parse_manifest(m)
     assert parse_manifest(m).comb_cut != () and len(calls) == 1
 
@@ -222,8 +232,8 @@ endmodule
     ports = [("clk", "clock", 1), ("rst", "reset", 1), ("d", "in", 8), ("q", "out", 8)]
     loop = (_ROOT / "compiler/mlir/test/Inputs/ext_comb_cut_feedback_loop.mlir").read_text()
     declared = next(line for line in loop.splitlines() if "pyc.ext_module" in line)
-    for cut, passes in (("[comb_cut]\nauto = true\n", True), ("", False)):
-        decl = parse_manifest(_manifest(tmp_path, reg, ports, cut, name="ext_reg"))
+    for auto, passes in ((True, True), (False, False)):
+        decl = parse_manifest(_manifest(tmp_path, reg, ports, name="ext_reg", auto=auto))
         mlir = tmp_path / "top.mlir"
         mlir.write_text(loop.replace(declared, ext_module_mlir(decl).rstrip("\n")))
         proc = subprocess.run([_pyc_opt(), str(mlir), "--pyc-check-comb-cycles", "-o", "/dev/null"], capture_output=True)

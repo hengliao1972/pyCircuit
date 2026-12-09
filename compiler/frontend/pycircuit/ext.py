@@ -78,7 +78,9 @@ def parse_manifest(path: str | Path) -> ExtModuleDecl:
     top = str(verilog.get("top") or "").strip() or name
     cut: list[tuple[str, tuple[str, ...]]] = []
     cut_tbl = dict(raw.get("comb_cut") or {})
-    auto = cut_tbl.pop("auto") if isinstance(cut_tbl.get("auto"), bool) else False
+    auto = mod.get("auto_cut_comb", False)
+    if not isinstance(auto, bool):
+        raise DesignError(f"{p}: [module] auto_cut_comb must be a boolean")
     if auto:
         from .ext_comb import auto_comb_cut
 
