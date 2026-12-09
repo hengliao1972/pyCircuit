@@ -37,6 +37,8 @@ static bool isFusableCombKind(Operation *op) {
              pyc::XorOp,
              pyc::NotOp,
              pyc::ConcatOp,
+             pyc::PrioSelectOp,
+             pyc::IndexedSelectOp,
              pyc::AliasOp,
              pyc::ResetActiveOp,
              pyc::EqOp,
