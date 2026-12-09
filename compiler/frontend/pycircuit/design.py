@@ -408,14 +408,16 @@ class Design:
         """Emit deterministic single-module `.pyc` MLIR text per compiled symbol."""
         out: dict[str, str] = {}
         # External black-box declarations keep every module .pyc standalone.
-        ext_text = ""
-        if getattr(self, "_ext_module_decls", None):
-            from .ext import ext_module_mlir
-
-            ext_text = "".join(ext_module_mlir(d) for d in self._ext_module_decls)
+        ext_decls = getattr(self, "_ext_module_decls", None) or []
         for sym in sorted(self._mods.keys()):
             cm = self._mods[sym]
             body = cm.mod.emit_func_mlir()
+            refs = set(self._deps_for_module_mlir(body))
+            ext_text = ""
+            if ext_decls:
+                from .ext import ext_module_mlir
+
+                ext_text = "".join(ext_module_mlir(x) for x in ext_decls if x.name in refs)
             deps = [d for d in self._deps_for_module_mlir(body) if d != sym and d in self._mods]
             dep_decls: list[str] = []
             for dep_sym in deps:
