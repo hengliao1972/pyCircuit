@@ -11,8 +11,8 @@ from pathlib import Path
 
 import pytest
 
-from pycircuit import Circuit
-from pycircuit.design import Design, DesignError
+from pycircuit import Circuit, jit
+from pycircuit.design import Design, DesignError, module
 from pycircuit.ext import (
     discover_ext_sources,
     ext_module_mlir,
@@ -143,6 +143,59 @@ def test_design_emit_mlir_includes_declaration() -> None:
     d = Design(top="top")
     d._ext_module_decls = [parse_manifest(_MANIFEST)]  # what cli.py propagates
     assert "pyc.ext_module @ext_dct8" in d.emit_mlir()
+
+
+def _write_named(tmp_path: Path, name: str, width: int = 8) -> Path:
+    p = tmp_path / f"{name}.toml"
+    p.write_text(
+        f'[module]\nname = "{name}"\n'
+        f'[[ports]]\nname = "a"\ndir = "in"\nwidth = {width}\n'
+        f'[[ports]]\nname = "y"\ndir = "out"\nwidth = {width}\n'
+    )
+    return p
+
+
+_MA = _MB = ""
+
+
+@module
+def _sub_a(m):
+    a = m.input("a", width=8)
+    m.output("y", instance(m, _MA, name="u_a", a=a))
+
+
+@module
+def _sub_b(m):
+    a = m.input("a", width=8)
+    m.output("y", instance(m, _MB, name="u_b", a=a))
+
+
+@module
+def _top2(m):
+    a = m.input("a", width=8)
+    m.output("ya", m.instance(_sub_a, name="i_a", a=a))
+    m.output("yb", m.instance(_sub_b, name="i_b", a=a))
+
+
+def test_multi_submodule_ext_decls_merge(tmp_path: Path) -> None:
+    global _MA, _MB
+    _MA, _MB = str(_write_named(tmp_path, "ext_a")), str(_write_named(tmp_path, "ext_b"))
+    design = jit.compile(_top2, name="top")
+    assert sorted(d.name for d in design._ext_module_decls) == ["ext_a", "ext_b"]
+    full = design.emit_mlir()
+    assert "pyc.ext_module @ext_a" in full and "pyc.ext_module @ext_b" in full
+    per = design.emit_module_mlir_map()
+    a_text = next(v for k, v in per.items() if k.startswith("_sub_a"))
+    assert "pyc.ext_module @ext_a" in a_text and "@ext_b" not in a_text
+    assert "pyc.ext_module" not in per["top"]
+
+
+def test_conflicting_ext_signature_rejected(tmp_path: Path) -> None:
+    c = Circuit("top")
+    x = c.input("x", width=8)
+    instance(c, _write_named(tmp_path, "ext_a", 8), name="u1", a=x)
+    with pytest.raises(DesignError, match="conflicting signatures"):
+        instance(c, _write_named(tmp_path, "ext_a", 16), name="u2", a=x)
 
 
 def test_comb_cut_parse_and_render(tmp_path: Path) -> None:

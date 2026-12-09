@@ -113,17 +113,28 @@ def ext_module_mlir(decl: ExtModuleDecl) -> str:
     return f"  pyc.ext_module @{decl.name} {{{', '.join(attrs)}}} : {ft}\n"
 
 
+def _merge_decl(decls: list[ExtModuleDecl], decl: ExtModuleDecl) -> None:
+    for d in decls:
+        if d.name == decl.name:
+            if (d.inputs, d.outputs, d.verilog_top) != (decl.inputs, decl.outputs, decl.verilog_top):
+                raise DesignError(f"ext module {decl.name!r} declared with conflicting signatures")
+            return
+    decls.append(decl)
+
+
 def instance(circuit: Any, manifest: str | Path, *, name: str, **ports: Any) -> Signal | list[Signal]:
     """Register the manifest declaration on circuit and emit one pyc.instance."""
     decl = parse_manifest(manifest)
     decls = getattr(circuit, "_ext_module_decls", None)
     if decls is None:
         circuit._ext_module_decls = decls = []
-    if all(d.name != decl.name for d in decls):
-        decls.append(decl)
+    _merge_decl(decls, decl)
     design = getattr(getattr(circuit, "_design_ctx", None), "design", None)
     if design is not None:  # JIT path: the caller only gets the Design back
-        design._ext_module_decls = decls
+        shared = getattr(design, "_ext_module_decls", None)
+        if shared is None:
+            design._ext_module_decls = shared = []
+        _merge_decl(shared, decl)
 
     operands: list[Any] = []
     for port in decl.inputs:

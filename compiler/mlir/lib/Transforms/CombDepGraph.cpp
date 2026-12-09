@@ -79,7 +79,8 @@ static bool isKnownDirectCombOperation(Operation *op) {
              pyc::ZextOp, pyc::SextOp, pyc::ExtractOp, pyc::ShliOp,
              pyc::LshriOp, pyc::AshriOp, pyc::ShlOp, pyc::LshrOp,
              pyc::AshrOp, pyc::ConcatOp, pyc::AliasOp,
-             pyc::ResetActiveOp, arith::SelectOp>(op);
+             pyc::ResetActiveOp, pyc::PrioSelectOp, pyc::IndexedSelectOp,
+             arith::SelectOp>(op);
 }
 
 static FailureOr<ResultTransfer>
