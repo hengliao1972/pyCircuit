@@ -13,7 +13,9 @@ module attributes {pyc.top = @named_comb_probe, pyc.frontend.contract = "pycircu
     } {
     %result = "pyc.comb"(%in) ({
     ^bb0(%arg: i8):
-      %named = "pyc.alias"(%arg) {pyc.name = "debug_named"} : (i8) -> i8
+      // Unclaimed pyc.name is dropped by the observation demand pass;
+      // debug_keep declares the probe so it stays materialized.
+      %named = "pyc.alias"(%arg) {pyc.name = "debug_named", pyc.debug_keep = true} : (i8) -> i8
       %sum = "pyc.add"(%named, %arg) : (i8, i8) -> i8
       "pyc.yield"(%sum) : (i8) -> ()
     }) : (i8) -> i8

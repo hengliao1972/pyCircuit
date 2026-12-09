@@ -9,6 +9,7 @@
 namespace pyc {
 
 std::unique_ptr<::mlir::Pass> createCombCanonicalizePass();
+std::unique_ptr<::mlir::Pass> createSelectFoldPass();
 std::unique_ptr<::mlir::Pass> createInlineFunctionsPass();
 std::unique_ptr<::mlir::Pass> createFuseCombPass();
 std::unique_ptr<::mlir::Pass> createEliminateWiresPass();

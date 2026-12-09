@@ -215,6 +215,8 @@ jobs:
           bash flows/scripts/run_examples.sh
           PYCC="$PYC_TOOLCHAIN_ROOT/bin/pycc" \
             bash compiler/mlir/test/pass_ir_dumper_smoke.sh
+          PYC_OPT="$PYC_TOOLCHAIN_ROOT/bin/pyc-opt" \
+            bash compiler/mlir/test/select_fold_smoke.sh
           PYCC="$PYC_TOOLCHAIN_ROOT/bin/pycc" \
             PYC_OPT="$PYC_TOOLCHAIN_ROOT/bin/pyc-opt" \
             PYC_GATE_SKIP_BUILD=1 \
