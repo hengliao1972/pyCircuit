@@ -191,14 +191,6 @@ static llvm::cl::opt<bool> stateLoop(
         "loops (--state-loop=false for the per-object lowering)"),
     llvm::cl::init(true));
 
-static llvm::cl::opt<std::string> observeNamed(
-    "observe-named",
-    llvm::cl::desc(
-        "Which pyc.name values stay as eager C++ probes after state opt: "
-        "demand (default: @probe/trace/IR attrs eager, other names lazy "
-        "lookup) or all (every non-cycle-balance name eager)"),
-    llvm::cl::init("demand"));
-
 static llvm::cl::opt<std::string> targetKind("target", llvm::cl::desc("Target: default|fpga"),
                                              llvm::cl::init("default"));
 
@@ -2028,7 +2020,6 @@ struct CompileStatsSummary {
   int64_t tns = 0;
   int64_t logicDepthLimit = 32;
   bool fuseCombEnabled = false;
-  std::string observeNamedPolicy;
   int64_t observeNamedNamesLazy = 0;
   int64_t observeNamedNamesKept = 0;
 };
@@ -2095,8 +2086,7 @@ static void printCompileStats(const CompileStatsSummary &s) {
                << ", mems=" << s.memCount << " (" << s.memBits << " bits)"
                << ", max_depth=" << s.maxLogicDepth << "/" << s.logicDepthLimit
                << ", WNS=" << s.wns << ", TNS=" << s.tns
-               << ", fuse_comb=" << (s.fuseCombEnabled ? "on" : "off")
-               << ", observe_named=" << s.observeNamedPolicy << "\n";
+               << ", fuse_comb=" << (s.fuseCombEnabled ? "on" : "off") << "\n";
 }
 
 static LogicalResult writeCompileStatsJson(llvm::StringRef outPath, const CompileStatsSummary &s) {
@@ -2112,7 +2102,6 @@ static LogicalResult writeCompileStatsJson(llvm::StringRef outPath, const Compil
   obj["fuse_comb_enabled"] = s.fuseCombEnabled;
   obj["retime_regions_rewritten"] = s.retimeRegionsRewritten;
   obj["retime_comb_ops_moved"] = s.retimeCombOpsMoved;
-  obj["observe_named"] = s.observeNamedPolicy;
   obj["observe_named_names_lazy"] = s.observeNamedNamesLazy;
   obj["observe_named_names_kept"] = s.observeNamedNamesKept;
 
@@ -2179,12 +2168,6 @@ int main(int argc, char **argv) {
   }
   if (cppPch && cppSplitMode != "module") {
     llvm::errs() << "error: --cpp-pch requires --cpp-split=module\n";
-    return 1;
-  }
-
-  if (observeNamed != "demand" && observeNamed != "all") {
-    llvm::errs() << "error: unknown --observe-named: " << observeNamed
-                 << " (expected: demand|all)\n";
     return 1;
   }
 
@@ -2447,13 +2430,14 @@ int main(int argc, char **argv) {
     pm.addNestedPass<func::FuncOp>(pyc::createStateLoopPartitionPass());
   // Demand mode drops undemanded pyc.name after identities were remapped,
   // before fuse-comb treats leftover names as barriers.
-  if (emitKind == "cpp" && observeNamed == "demand")
+  if (emitKind == "cpp")
     pm.addPass(pyc::createApplyObservationDemandPass(
         probePlanPath, traceCodegenPlanPath));
   const bool enableFuseComb = (!cppOnly) || !cppOnlyPreserveOps;
   if (enableFuseComb) {
     // State rewrites add wire readers; restore dependency order before fusion.
     pm.addNestedPass<func::FuncOp>(pyc::createEliminateWiresPass());
+    pm.addNestedPass<func::FuncOp>(pyc::createSelectFoldPass());
     pm.addNestedPass<func::FuncOp>(pyc::createFuseCombPass());
   }
   pm.addPass(std::make_unique<CanonicalizeWorklistPass>());
@@ -2507,8 +2491,6 @@ int main(int argc, char **argv) {
 
   CompileStatsSummary compileStats = collectCompileStats(*module, static_cast<int64_t>(logicDepthLimit));
   compileStats.fuseCombEnabled = enableFuseComb;
-  compileStats.observeNamedPolicy =
-      emitKind == "cpp" ? std::string(observeNamed) : std::string("off");
   printCompileStats(compileStats);
 
   if (!probeManifestPath.empty()) {
@@ -2609,7 +2591,6 @@ int main(int argc, char **argv) {
     stats["fuse_comb_enabled"] = compileStats.fuseCombEnabled;
     stats["retime_regions_rewritten"] = compileStats.retimeRegionsRewritten;
     stats["retime_comb_ops_moved"] = compileStats.retimeCombOpsMoved;
-    stats["observe_named"] = compileStats.observeNamedPolicy;
     stats["observe_named_names_lazy"] = compileStats.observeNamedNamesLazy;
     stats["observe_named_names_kept"] = compileStats.observeNamedNamesKept;
     root["compile_stats"] = std::move(stats);

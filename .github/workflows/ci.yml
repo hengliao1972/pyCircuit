@@ -215,6 +215,8 @@ jobs:
           bash flows/scripts/run_examples.sh
           PYCC="$PYC_TOOLCHAIN_ROOT/bin/pycc" \
             bash compiler/mlir/test/pass_ir_dumper_smoke.sh
+          PYC_OPT="$PYC_TOOLCHAIN_ROOT/bin/pyc-opt" \
+            bash compiler/mlir/test/select_fold_smoke.sh
           PYCC="$PYC_TOOLCHAIN_ROOT/bin/pycc" \
             PYC_OPT="$PYC_TOOLCHAIN_ROOT/bin/pyc-opt" \
             PYC_GATE_SKIP_BUILD=1 \
@@ -243,6 +245,7 @@ jobs:
           bash tests/runtime/run_state_loop.sh
           bash tests/runtime/run_trace_write_phase.sh
           bash tests/runtime/run_header_layout.sh
+          bash tests/runtime/run_async_mem_word.sh
           PYC_OPT="$PYC_TOOLCHAIN_ROOT/bin/pyc-opt" \
             bash compiler/mlir/test/delay_line_verify_smoke.sh
           PYC_OPT="$PYC_TOOLCHAIN_ROOT/bin/pyc-opt" \
