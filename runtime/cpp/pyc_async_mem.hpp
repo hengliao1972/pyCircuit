@@ -191,9 +191,10 @@ public:
   }
 
   void tick_sample() {
+    const bool posedge = this->rise(this->clk.toBool());
     for (unsigned k = 0; k < WPorts; ++k) {
       pendingWrite[k] = false;
-      if (wvalid[k]->toBool()) {
+      if (posedge && wvalid[k]->toBool()) {
         pendingWrite[k] = true;
         latchedWaddr[k] = toIndex(*waddr[k]);
         latchedWdata[k] = *wdata[k];

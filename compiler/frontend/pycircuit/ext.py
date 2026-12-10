@@ -78,7 +78,18 @@ def parse_manifest(path: str | Path) -> ExtModuleDecl:
     vfiles = tuple(map(str, verilog.get("files") or ()))
     top = str(verilog.get("top") or "").strip() or name
     cut: list[tuple[str, tuple[str, ...]]] = []
-    for key, vals in sorted((raw.get("comb_cut") or {}).items()):
+    cut_tbl = dict(raw.get("comb_cut") or {})
+    auto = mod.get("auto_cut_comb", False)
+    if not isinstance(auto, bool):
+        raise DesignError(f"{p}: [module] auto_cut_comb must be a boolean")
+    if auto:
+        from .ext_comb import auto_comb_cut
+
+        found = auto_comb_cut([p.parent / f for f in vfiles], top, ins, outs)
+        for k, vs in found.items():
+            old = cut_tbl.get(k, ())
+            cut_tbl[k] = sorted({*vs, *((old,) if isinstance(old, str) else old)})
+    for key, vals in sorted(cut_tbl.items()):
         vals = (vals,) if isinstance(vals, str) else tuple(map(str, vals))
         if key not in {q.name for q in ins}:
             raise DesignError(f"{p}: [comb_cut] key {key!r} must be an input port")
@@ -114,17 +125,28 @@ def ext_module_mlir(decl: ExtModuleDecl) -> str:
     return f"  pyc.ext_module @{decl.name} {{{', '.join(attrs)}}} : {ft}\n"
 
 
+def _merge_decl(decls: list[ExtModuleDecl], decl: ExtModuleDecl) -> None:
+    for d in decls:
+        if d.name == decl.name:
+            if (d.inputs, d.outputs, d.verilog_top) != (decl.inputs, decl.outputs, decl.verilog_top):
+                raise DesignError(f"ext module {decl.name!r} declared with conflicting signatures")
+            return
+    decls.append(decl)
+
+
 def instance(circuit: Any, manifest: str | Path, *, name: str, **ports: Any) -> Signal | list[Signal]:
     """Register the manifest declaration on circuit and emit one pyc.instance."""
     decl = parse_manifest(manifest)
     decls = getattr(circuit, "_ext_module_decls", None)
     if decls is None:
         circuit._ext_module_decls = decls = []
-    if all(d.name != decl.name for d in decls):
-        decls.append(decl)
+    _merge_decl(decls, decl)
     design = getattr(getattr(circuit, "_design_ctx", None), "design", None)
     if design is not None:  # JIT path: the caller only gets the Design back
-        design._ext_module_decls = decls
+        shared = getattr(design, "_ext_module_decls", None)
+        if shared is None:
+            design._ext_module_decls = shared = []
+        _merge_decl(shared, decl)
 
     operands: list[Any] = []
     for port in decl.inputs:
