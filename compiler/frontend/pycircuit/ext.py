@@ -34,6 +34,8 @@ class ExtModuleDecl:
     cpp_files: tuple[str, ...] = ()
     cpp_header: str = ""
     verilog_files: tuple[str, ...] = ()
+    comb_cut: tuple[tuple[str, tuple[str, ...]], ...] = ()
+    cpp_auto: bool = False  # no [backends.cpp] but Verilog files: C++ model is verilated
 
 
 def parse_manifest(path: str | Path) -> ExtModuleDecl:
@@ -75,7 +77,27 @@ def parse_manifest(path: str | Path) -> ExtModuleDecl:
     verilog = backends.get("verilog") or {}
     vfiles = tuple(map(str, verilog.get("files") or ()))
     top = str(verilog.get("top") or "").strip() or name
-    return ExtModuleDecl(name, tuple(ins), tuple(outs), top, files, header, vfiles)
+    cut: list[tuple[str, tuple[str, ...]]] = []
+    cut_tbl = dict(raw.get("comb_cut") or {})
+    auto = mod.get("auto_cut_comb", False)
+    if not isinstance(auto, bool):
+        raise DesignError(f"{p}: [module] auto_cut_comb must be a boolean")
+    if auto:
+        from .ext_comb import auto_comb_cut
+
+        found = auto_comb_cut([p.parent / f for f in vfiles], top, ins, outs)
+        for k, vs in found.items():
+            old = cut_tbl.get(k, ())
+            cut_tbl[k] = sorted({*vs, *((old,) if isinstance(old, str) else old)})
+    for key, vals in sorted(cut_tbl.items()):
+        vals = (vals,) if isinstance(vals, str) else tuple(map(str, vals))
+        if key not in {q.name for q in ins}:
+            raise DesignError(f"{p}: [comb_cut] key {key!r} must be an input port")
+        for v in vals:
+            if v not in {q.name for q in outs}:
+                raise DesignError(f"{p}: [comb_cut] value {v!r} must be an output port")
+        cut.append((key, vals))
+    return ExtModuleDecl(name, tuple(ins), tuple(outs), top, files, header, vfiles, tuple(cut), "cpp" not in backends and bool(vfiles))
 
 
 def _mlir_str(s: str) -> str:
@@ -94,6 +116,12 @@ def ext_module_mlir(decl: ExtModuleDecl) -> str:
         attrs.append("arg_names = [" + ", ".join(_mlir_str(p.name) for p in decl.inputs) + "]")
     if decl.outputs:
         attrs.append("result_names = [" + ", ".join(_mlir_str(p.name) for p in decl.outputs) + "]")
+    if decl.comb_cut:
+        attrs.append(
+            "comb_cut = {"
+            + ", ".join(f"{_mlir_str(k)} = [" + ", ".join(map(_mlir_str, v)) + "]" for k, v in decl.comb_cut)
+            + "}"
+        )
     return f"  pyc.ext_module @{decl.name} {{{', '.join(attrs)}}} : {ft}\n"
 
 

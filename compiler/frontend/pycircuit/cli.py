@@ -2672,9 +2672,13 @@ def _cmd_build(args: argparse.Namespace) -> int:
         from .ext import discover_ext_sources
 
         ext_sources, ext_header_dirs, _, _ = discover_ext_sources([src.parent])
+        from .ext_verilator import generate_all
+
+        vl_sources, vl_dirs = generate_all([src.parent], out_dir)
+        ext_sources = [*ext_sources, *vl_sources]
         if ext_sources:
             build_manifest["ext_sources"] = [str(p) for p in ext_sources]
-        for d in ext_header_dirs:
+        for d in [*ext_header_dirs, *vl_dirs]:
             if str(d) not in include_dirs:
                 include_dirs.append(str(d))
         if args.cpp_pch:

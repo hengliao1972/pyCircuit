@@ -148,14 +148,33 @@ resolveResultTransfer(Operation *op, unsigned resultIndex, ModuleOp module,
     Operation *symbol =
         module ? SymbolTable::lookupSymbolIn(module, calleeAttr.getValue())
                : nullptr;
-    if (dyn_cast_or_null<pyc::ExtModuleOp>(symbol)) {
-      // External black-box boundary (docs/external-modules.md): the result is
-      // combinationally live in the same cycle and depends on every input.
+    if (auto ext = dyn_cast_or_null<pyc::ExtModuleOp>(symbol)) {
+      // External black-box boundary (docs/external-modules.md): the result
+      // depends on every input unless comb_cut declares a register between
+      // that input and this output.
       transfer.baseDepth = 1;
       transfer.edgeKind = CombDepEdgeKind::InstancePort;
       transfer.operandDependencies.reserve(instance.getNumOperands());
-      for (unsigned i = 0; i < instance.getNumOperands(); ++i)
-        transfer.operandDependencies.push_back({i, 1});
+      auto cut = ext.getCombCut();
+      auto argNames = ext.getArgNames();
+      auto resultNames = ext.getResultNames();
+      StringRef outName;
+      if (cut && resultNames && resultIndex < resultNames->size())
+        if (auto s = dyn_cast<StringAttr>((*resultNames)[resultIndex]))
+          outName = s.getValue();
+      for (unsigned i = 0; i < instance.getNumOperands(); ++i) {
+        bool cutHere = false;
+        if (cut && argNames && i < argNames->size() && !outName.empty()) {
+          auto inAttr = dyn_cast<StringAttr>((*argNames)[i]);
+          auto outs = inAttr ? cut->getAs<ArrayAttr>(inAttr.getValue()) : ArrayAttr();
+          cutHere = outs && llvm::any_of(outs, [&](Attribute a) {
+            auto s = dyn_cast<StringAttr>(a);
+            return s && s.getValue() == outName;
+          });
+        }
+        if (!cutHere)
+          transfer.operandDependencies.push_back({i, 1});
+      }
       return transfer;
     }
     auto callee = dyn_cast_or_null<func::FuncOp>(symbol);
