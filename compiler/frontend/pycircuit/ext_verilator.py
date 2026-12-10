@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import re
 import shutil
 import subprocess
@@ -21,10 +22,18 @@ def _verilator_root() -> Path:
     if not exe:
         raise DesignError("ext module without [backends.cpp] needs verilator >= 5 on PATH")
     out = subprocess.run([exe, "-V"], capture_output=True, text=True).stdout
-    m = re.search(r"VERILATOR_ROOT\s*=\s*(\S+)", out)
-    if not m:
-        raise DesignError("cannot determine VERILATOR_ROOT from 'verilator -V'")
-    return Path(m.group(1))
+    # "verilator -V" prints the compiled-in default before the environment value;
+    # prebuilt kits target prefix "/", so require a root that has include/verilated.cpp.
+    cands = [Path(p) for p in re.findall(r"VERILATOR_ROOT\s*=\s*(\S+)", out)]
+    if os.environ.get("VERILATOR_ROOT"):
+        cands.insert(0, Path(os.environ["VERILATOR_ROOT"]))
+    prefix = Path(exe).resolve().parent.parent
+    cands.extend([prefix, prefix / "share" / "verilator"])
+    for c in cands:
+        for r in (c, c / "share" / "verilator"):
+            if (r / "include" / "verilated.cpp").is_file():
+                return r
+    raise DesignError("cannot locate the Verilator include directory; set VERILATOR_ROOT")
 
 
 def _model_ports(header: Path) -> dict[str, tuple[str, int]]:
