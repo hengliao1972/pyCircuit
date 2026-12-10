@@ -77,7 +77,18 @@ def parse_manifest(path: str | Path) -> ExtModuleDecl:
     vfiles = tuple(map(str, verilog.get("files") or ()))
     top = str(verilog.get("top") or "").strip() or name
     cut: list[tuple[str, tuple[str, ...]]] = []
-    for key, vals in sorted((raw.get("comb_cut") or {}).items()):
+    cut_tbl = dict(raw.get("comb_cut") or {})
+    auto = mod.get("auto_cut_comb", False)
+    if not isinstance(auto, bool):
+        raise DesignError(f"{p}: [module] auto_cut_comb must be a boolean")
+    if auto:
+        from .ext_comb import auto_comb_cut
+
+        found = auto_comb_cut([p.parent / f for f in vfiles], top, ins, outs)
+        for k, vs in found.items():
+            old = cut_tbl.get(k, ())
+            cut_tbl[k] = sorted({*vs, *((old,) if isinstance(old, str) else old)})
+    for key, vals in sorted(cut_tbl.items()):
         vals = (vals,) if isinstance(vals, str) else tuple(map(str, vals))
         if key not in {q.name for q in ins}:
             raise DesignError(f"{p}: [comb_cut] key {key!r} must be an input port")
