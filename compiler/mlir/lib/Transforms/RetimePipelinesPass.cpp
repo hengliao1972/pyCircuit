@@ -120,12 +120,12 @@ static std::optional<StateSource> stateSource(Value value) {
         reg.getOperation(), reg.getQ(),   reg.getNext(), reg.getInit(),
         reg.getClk(),       reg.getRst(), reg.getEn(),   1};
   if (auto delay = value.getDefiningOp<pyc::DelayLineOp>()) {
-    auto depth = delay->getAttrOfType<IntegerAttr>("depth");
-    if (!depth || depth.getInt() <= 0)
+    auto depth = delay.getDepth();
+    if (!depth)
       return std::nullopt;
     return StateSource{delay.getOperation(), delay.getQ(),   delay.getNext(),
                        delay.getInit(),      delay.getClk(), delay.getRst(),
-                       delay.getEn(),        depth.getInt()};
+                       delay.getEn(),        static_cast<int64_t>(*depth)};
   }
   return std::nullopt;
 }

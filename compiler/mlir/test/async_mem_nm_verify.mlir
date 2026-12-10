@@ -32,7 +32,7 @@ module {
 // -----
 module {
   func.func @async_zero_reads(%clk: !pyc.clock, %wv: i1, %wa: i5, %wd: i32, %ws: i4) {
-    // expected-error@+1 {{rd_ports must be in 1..64}}
+    // expected-error@+1 {{attribute 'rd_ports' failed to satisfy constraint}}
     "pyc.async_mem_nm"(%wv, %wa, %wd, %ws, %clk) {depth = 32, name = "m", rd_ports = 0, wr_ports = 1, operandSegmentSizes = array<i32: 0, 0, 1, 1, 1, 1, 1>} : (i1, i5, i32, i4, !pyc.clock) -> ()
     func.return
   }
@@ -41,7 +41,7 @@ module {
 // -----
 module {
   func.func @async_zero_writes(%clk: !pyc.clock, %rv: i1, %ra: i5) -> i32 {
-    // expected-error@+1 {{wr_ports must be > 0}}
+    // expected-error@+1 {{attribute 'wr_ports' failed to satisfy constraint}}
     %r = "pyc.async_mem_nm"(%rv, %ra, %clk) {depth = 32, name = "m", rd_ports = 1, wr_ports = 0, operandSegmentSizes = array<i32: 1, 1, 0, 0, 0, 0, 1>} : (i1, i5, !pyc.clock) -> i32
     func.return %r : i32
   }

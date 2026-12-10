@@ -457,13 +457,13 @@ static std::string opSortKey(Operation *op, NameTable &nt) {
   if (auto a = dyn_cast<pyc::AssignOp>(op))
     return nt.get(a.getDst());
   if (auto mem = dyn_cast<pyc::AsyncMemNMOp>(op)) {
-    if (auto nameAttr = mem->getAttrOfType<StringAttr>("name"))
-      return sanitizeId(nameAttr.getValue());
+    if (auto nameAttr = mem.getName())
+      return sanitizeId(*nameAttr);
     return mem.getRdatas().empty() ? "" : nt.get(*mem.getRdatas().begin());
   }
   if (auto mem = dyn_cast<pyc::SyncMemNMOp>(op)) {
-    if (auto nameAttr = mem->getAttrOfType<StringAttr>("name"))
-      return sanitizeId(nameAttr.getValue());
+    if (auto nameAttr = mem.getName())
+      return sanitizeId(*nameAttr);
     return nt.get(mem.getRdatas()[0]);
   }
   if (!op->getResults().empty())
@@ -786,8 +786,8 @@ static LogicalResult emitFunc(func::FuncOp f, raw_ostream &os, const VerilogEmit
         return inst.emitError("result count does not match callee signature");
 
       std::string instName = "inst";
-      if (auto nameAttr = op->getAttrOfType<StringAttr>("name"))
-        instName = sanitizeId(nameAttr.getValue());
+      if (auto nameAttr = inst.getName())
+        instName = sanitizeId(*nameAttr);
       if (auto shortAttr = op->getAttrOfType<StringAttr>("short_name"))
         instName = sanitizeId(shortAttr.getValue());
       instName = nt.unique(instName + "__inst");
@@ -872,7 +872,10 @@ static LogicalResult emitFunc(func::FuncOp f, raw_ostream &os, const VerilogEmit
         auto inDataTy = dyn_cast<IntegerType>(fifo.getInData().getType());
         if (!inDataTy)
           return fifo.emitError("verilog emitter only supports integer fifo data type");
-        auto depth = fifo->getAttrOfType<IntegerAttr>("depth").getValue().getZExtValue();
+        auto depthAttr = fifo.getDepth();
+        if (!depthAttr)
+          return fifo.emitError("missing integer attribute `depth`");
+        auto depth = *depthAttr;
         os << "pyc_fifo #(.WIDTH(" << inDataTy.getWidth() << "), .DEPTH(" << depth << ")) "
            << nt.get(fifo.getInReady()) << "_inst (\n";
         os << "  .clk(" << nt.get(fifo.getClk()) << "),\n";
@@ -897,16 +900,16 @@ static LogicalResult emitFunc(func::FuncOp f, raw_ostream &os, const VerilogEmit
         }
         return "{" + cat + "}";
       };
-      auto appendInitParams = [&](Operation *memOp) {
-        auto initAttr = memOp->getAttrOfType<StringAttr>("init");
+      auto appendInitParams = [&](auto memOp) {
+        auto initAttr = memOp.getInit();
         if (!initAttr)
           return;
-        auto bytes = decodeMemInitBytes(initAttr.getValue());
+        auto bytes = decodeMemInitBytes(*initAttr);
         if (!bytes || bytes->empty())
           return;
         os << ", .INIT_LEN(" << bytes->size() << "), .INIT_DATA("
            << bytes->size() * 8 << "'h"
-           << reverseHexBytePairs(initAttr.getValue()) << ")";
+           << reverseHexBytePairs(*initAttr) << ")";
       };
       if (auto mem = dyn_cast<pyc::AsyncMemNMOp>(op)) {
         auto addrTy = dyn_cast<IntegerType>(mem.getRaddrs()[0].getType());
@@ -914,21 +917,21 @@ static LogicalResult emitFunc(func::FuncOp f, raw_ostream &os, const VerilogEmit
         if (!addrTy || !dataTy)
           return mem.emitError("verilog emitter only supports integer async_mem_nm types");
 
-        auto depthAttr = mem->getAttrOfType<IntegerAttr>("depth");
+        auto depthAttr = mem.getDepth();
         if (!depthAttr)
           return mem.emitError("missing integer attribute `depth`");
-        auto depth = depthAttr.getValue().getZExtValue();
+        auto depth = *depthAttr;
         unsigned rp = mem.getRens().size();
         unsigned wp = mem.getWvalids().size();
 
         std::string inst = nt.get(mem.getRdatas()[0]) + "_inst";
-        if (auto nameAttr = mem->getAttrOfType<StringAttr>("name"))
-          inst = sanitizeId(nameAttr.getValue());
+        if (auto nameAttr = mem.getName())
+          inst = sanitizeId(*nameAttr);
 
         os << "pyc_async_mem_nm #(.ADDR_WIDTH(" << addrTy.getWidth()
            << "), .DATA_WIDTH(" << dataTy.getWidth() << "), .DEPTH(" << depth
            << "), .R_PORTS(" << rp << "), .W_PORTS(" << wp << ")";
-        appendInitParams(op);
+        appendInitParams(mem);
         os << ") " << inst << " (\n";
         os << "  .clk(" << nt.get(mem.getClk()) << "),\n";
         os << "  .rens(" << pack(mem.getRens()) << "),\n";
@@ -946,20 +949,20 @@ static LogicalResult emitFunc(func::FuncOp f, raw_ostream &os, const VerilogEmit
         auto dataTy = dyn_cast<IntegerType>(mem.getRdatas()[0].getType());
         if (!addrTy || !dataTy)
           return mem.emitError("verilog emitter only supports integer sync_mem_nm types");
-        auto depthAttr = mem->getAttrOfType<IntegerAttr>("depth");
+        auto depthAttr = mem.getDepth();
         if (!depthAttr)
           return mem.emitError("missing integer attribute `depth`");
-        auto depth = depthAttr.getValue().getZExtValue();
+        auto depth = *depthAttr;
         unsigned rp = mem.getRens().size();
         unsigned wp = mem.getWvalids().size();
         std::string inst = nt.get(mem.getRdatas()[0]);
-        if (auto nameAttr = mem->getAttrOfType<StringAttr>("name"))
-          inst = sanitizeId(nameAttr.getValue());
+        if (auto nameAttr = mem.getName())
+          inst = sanitizeId(*nameAttr);
         os << "pyc_sync_mem_nm #(.ADDR_WIDTH(" << addrTy.getWidth()
            << "), .DATA_WIDTH(" << dataTy.getWidth() << "), .DEPTH(" << depth
            << "), .R_PORTS(" << rp << "), .W_PORTS(" << wp << "), .READ_MODE("
            << (mem.getReadMode() == "old" ? 1 : 0) << ")";
-        appendInitParams(op);
+        appendInitParams(mem);
         os << ") " << inst << " (\n";
         os << "  .clk(" << nt.get(mem.getClk()) << "),\n";
         os << "  .rens(" << pack(mem.getRens()) << "),\n";
@@ -976,7 +979,10 @@ static LogicalResult emitFunc(func::FuncOp f, raw_ostream &os, const VerilogEmit
         auto inDataTy = dyn_cast<IntegerType>(fifo.getInData().getType());
         if (!inDataTy)
           return fifo.emitError("verilog emitter only supports integer async_fifo data type");
-        auto depth = fifo->getAttrOfType<IntegerAttr>("depth").getValue().getZExtValue();
+        auto depthAttr = fifo.getDepth();
+        if (!depthAttr)
+          return fifo.emitError("missing integer attribute `depth`");
+        auto depth = *depthAttr;
         os << "pyc_async_fifo #(.WIDTH(" << inDataTy.getWidth() << "), .DEPTH(" << depth << ")) "
            << nt.get(fifo.getInReady()) << "_inst (\n";
         os << "  .in_clk(" << nt.get(fifo.getInClk()) << "),\n";

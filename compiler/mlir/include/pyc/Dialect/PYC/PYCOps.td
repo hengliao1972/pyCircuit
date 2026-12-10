@@ -331,6 +331,11 @@ def PYC_AssignOp : PYC_Op<"assign", [SameTypeOperands, MemoryEffects<[MemWrite]>
 def PYC_OptDepthAttr : OptionalAttr<ConfinedAttr<I64Attr, [IntMinValue<1>]>>;
 def PYC_OptPortCountAttr
     : OptionalAttr<ConfinedAttr<I64Attr, [IntMinValue<1>, IntMaxValue<64>]>>;
+// Delay-line depths are packed with the loop id as `id * 256 + depth` by the
+// C++ emitter, so they must stay below 256.  Semantic bounds (delay_line > 1,
+// tap <= line depth) stay in the verifier.
+def PYC_DelayDepthAttr
+    : OptionalAttr<ConfinedAttr<I64Attr, [IntMinValue<1>, IntMaxValue<255>]>>;
 
 def PYC_RegOp : PYC_Op<"reg", [MemoryEffects<[MemRead, MemWrite]>, AllTypesMatch<["next", "init", "q"]>]> {
   let summary = "Clocked register with reset + enable";
@@ -344,7 +349,7 @@ def PYC_RegOp : PYC_Op<"reg", [MemoryEffects<[MemRead, MemWrite]>, AllTypesMatch
 // may choose an efficient simulator representation, but retain DEPTH states.
 def PYC_DelayLineOp : PYC_Op<"delay_line", [MemoryEffects<[MemRead, MemWrite]>, AllTypesMatch<["next", "init", "q"]>]> {
   let summary = "Fixed-latency delay line with reset + enable";
-  let arguments = (ins PYC_ClockType:$clk, PYC_ResetType:$rst, I1:$en, AnyInteger:$next, AnyInteger:$init, PYC_OptDepthAttr:$depth);
+  let arguments = (ins PYC_ClockType:$clk, PYC_ResetType:$rst, I1:$en, AnyInteger:$next, AnyInteger:$init, PYC_DelayDepthAttr:$depth);
   let results = (outs AnyInteger:$q);
   let hasVerifier = 1;
   let assemblyFormat = "$clk `,` $rst `,` $en `,` $next `,` $init attr-dict `:` type($q)";
@@ -357,7 +362,7 @@ def PYC_DelayTapOp : PYC_Op<"delay_tap",
     [AllTypesMatch<["line", "tap"]>,
      DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {
   let summary = "Read-only fixed-depth delay-line tap";
-  let arguments = (ins AnyInteger:$line, PYC_OptDepthAttr:$depth);
+  let arguments = (ins AnyInteger:$line, PYC_DelayDepthAttr:$depth);
   let results = (outs AnyInteger:$tap);
   let hasVerifier = 1;
   let assemblyFormat = "$line attr-dict `:` type($tap)";
@@ -382,6 +387,8 @@ def PYC_AsyncMemNMOp : PYC_Op<"async_mem_nm", [MemoryEffects<[MemRead, MemWrite]
                         PYC_ClockType:$clk,
                         OptionalAttr<StrAttr>:$init,
                         PYC_OptDepthAttr:$depth,
+                        PYC_OptPortCountAttr:$rd_ports,
+                        PYC_OptPortCountAttr:$wr_ports,
                         OptionalAttr<StrAttr>:$name);
   let results = (outs Variadic<AnyInteger>:$rdatas);
   let hasVerifier = 1;

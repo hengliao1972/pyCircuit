@@ -12,8 +12,8 @@ fi
 
 # The delay-line fixture combines a valid module with a rejected depth; the two
 # tap fixtures each carry one expected-error directive.
-for verify_case in delay_line_verify delay_tap_verify_invalid \
-                   delay_tap_verify_invalid_source; do
+for verify_case in delay_line_verify delay_line_depth_too_deep \
+                   delay_tap_verify_invalid delay_tap_verify_invalid_source; do
   "${PYC_OPT}" "${ROOT}/compiler/mlir/test/${verify_case}.mlir" \
     --verify-diagnostics -o /dev/null
 done

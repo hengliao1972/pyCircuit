@@ -1523,7 +1523,8 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   llvm::SmallVector<pyc::DelayLineOp> unloopedDelays;
   // Same control refinement as RegLoop: (rst, en) must match within one
   // DelayLoop. The rewritten pyc.loop_id carries the refined group id, so
-  // every raw*256+depth recomputation downstream stays consistent.
+  // every raw*256+depth recomputation downstream stays consistent.  The
+  // dialect caps depth at 255, so these packed keys cannot alias.
   std::map<std::tuple<int64_t, const void *, const void *>, int64_t>
       delayCtrlGroups;
   for (pyc::DelayLineOp dl : delayLines) {

@@ -220,9 +220,9 @@ matchStateChainPredecessor(pyc::RegOp consumer, pyc::RegOp keyReg) {
 }
 
 bool equivalentDelayLineState(pyc::DelayLineOp lhs, pyc::DelayLineOp rhs) {
-  auto lhsDepth = lhs->getAttrOfType<IntegerAttr>("depth");
-  auto rhsDepth = rhs->getAttrOfType<IntegerAttr>("depth");
-  return lhsDepth && rhsDepth && lhsDepth == rhsDepth &&
+  auto lhsDepth = lhs.getDepth();
+  auto rhsDepth = rhs.getDepth();
+  return lhsDepth && rhsDepth && *lhsDepth == *rhsDepth &&
          lhs.getQ().getType() == rhs.getQ().getType() &&
          equivalentStateValue(lhs.getClk(), rhs.getClk()) &&
          equivalentStateValue(lhs.getRst(), rhs.getRst()) &&
@@ -232,10 +232,10 @@ bool equivalentDelayLineState(pyc::DelayLineOp lhs, pyc::DelayLineOp rhs) {
 }
 
 std::size_t delayLineStateHash(pyc::DelayLineOp delay) {
-  auto depth = delay->getAttrOfType<IntegerAttr>("depth");
+  auto depth = delay.getDepth();
   return static_cast<std::size_t>(llvm::hash_combine(
       opaqueHash(delay.getQ().getType().getAsOpaquePointer()),
-      depth ? depth.getInt() : 0,
+      depth.value_or(0),
       semanticValueHash(delay.getClk()), semanticValueHash(delay.getRst()),
       semanticValueHash(delay.getEn()), semanticValueHash(delay.getNext()),
       semanticValueHash(delay.getInit())));
@@ -281,11 +281,12 @@ walkToStateStorage(Value value) {
                                     lsb};
     if (auto tap = value.getDefiningOp<pyc::DelayTapOp>()) {
       auto delay = tap.getLine().getDefiningOp<pyc::DelayLineOp>();
-      auto depth = tap->getAttrOfType<IntegerAttr>("depth");
+      auto depth = tap.getDepth();
       if (!delay || !depth)
         return std::nullopt;
       return StateStorageWalkResult{delay.getOperation(), true, delay.getQ(),
-                                    lsb, depth.getInt(), tap.getTap()};
+                                    lsb, static_cast<int64_t>(*depth),
+                                    tap.getTap()};
     }
     if (auto extract = value.getDefiningOp<pyc::ExtractOp>()) {
       auto packedLsb =
