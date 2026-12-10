@@ -761,10 +761,10 @@ LogicalResult DelayLineOp::verify() {
     return emitOpError("init type must match next type");
   if (getQ().getType() != nextTy)
     return emitOpError("result type must match next type");
-  auto depthAttr = (*this)->getAttrOfType<IntegerAttr>("depth");
-  if (!depthAttr)
+  auto depth = getDepth();
+  if (!depth)
     return emitOpError("requires integer attribute `depth`");
-  if (depthAttr.getValue().getSExtValue() <= 1)
+  if (*depth <= 1)
     return emitOpError("depth must be > 1");
   return success();
 }
@@ -781,17 +781,13 @@ LogicalResult DelayTapOp::verify() {
   auto delay = line.getDefiningOp<DelayLineOp>();
   if (!delay)
     return emitOpError("line must be defined by pyc.delay_line");
-  auto depthAttr = delay->getAttrOfType<IntegerAttr>("depth");
-  if (!depthAttr)
+  auto lineDepth = delay.getDepth();
+  if (!lineDepth)
     return emitOpError("line delay_line is missing integer attribute `depth`");
-  auto tapAttr = (*this)->getAttrOfType<IntegerAttr>("depth");
-  if (!tapAttr)
+  auto tapDepth = getDepth();
+  if (!tapDepth)
     return emitOpError("requires integer attribute `depth`");
-  int64_t tapDepth = tapAttr.getInt();
-  int64_t lineDepth = depthAttr.getInt();
-  if (tapDepth <= 0)
-    return emitOpError("tap depth must be > 0");
-  if (tapDepth > lineDepth)
+  if (*tapDepth > *lineDepth)
     return emitOpError("tap depth must not exceed delay_line depth");
   return success();
 }
@@ -801,11 +797,9 @@ LogicalResult FifoOp::verify() {
   auto outTy = getOutData().getType();
   if (inTy != outTy)
     return emitOpError("out_data type must match in_data type");
-  auto depthAttr = (*this)->getAttrOfType<IntegerAttr>("depth");
-  if (!depthAttr)
+  auto depth = getDepth();
+  if (!depth)
     return emitOpError("requires integer attribute `depth`");
-  if (depthAttr.getValue().getSExtValue() <= 0)
-    return emitOpError("depth must be > 0");
   return success();
 }
 
@@ -821,16 +815,12 @@ static LogicalResult verifyMemInit(Operation *op, StringRef init,
 }
 
 LogicalResult AsyncMemNMOp::verify() {
-  auto rdAttr = (*this)->getAttrOfType<IntegerAttr>("rd_ports");
-  auto wrAttr = (*this)->getAttrOfType<IntegerAttr>("wr_ports");
-  if (!rdAttr || !wrAttr)
+  auto rdPorts = getRdPorts();
+  auto wrPorts = getWrPorts();
+  if (!rdPorts || !wrPorts)
     return emitOpError("requires integer attributes `rd_ports`/`wr_ports`");
-  int64_t R = rdAttr.getValue().getSExtValue();
-  int64_t W = wrAttr.getValue().getSExtValue();
-  if (R <= 0 || R > 64)
-    return emitOpError("rd_ports must be in 1..64");
-  if (W <= 0)
-    return emitOpError("wr_ports must be > 0");
+  int64_t R = static_cast<int64_t>(*rdPorts);
+  int64_t W = static_cast<int64_t>(*wrPorts);
   if ((int64_t)getRens().size() != R || (int64_t)getRaddrs().size() != R)
     return emitOpError("rens/raddrs sizes must equal rd_ports");
   if ((int64_t)getResultTypes().size() != R)
@@ -871,15 +861,15 @@ LogicalResult AsyncMemNMOp::verify() {
     if (v.getType() != strbTy)
       return emitOpError("all wstrbs must share one type");
 
-  auto depthAttr = (*this)->getAttrOfType<IntegerAttr>("depth");
+  auto depthAttr = getDepth();
   if (!depthAttr)
     return emitOpError("requires integer attribute `depth` (bytes)");
-  int64_t depth = depthAttr.getValue().getSExtValue();
+  int64_t depth = static_cast<int64_t>(*depthAttr);
   if (depth <= 0)
     return emitOpError("depth must be > 0");
 
-  if (auto nameAttr = (*this)->getAttrOfType<StringAttr>("name")) {
-    if (nameAttr.getValue().empty())
+  if (auto nameAttr = getName()) {
+    if (nameAttr->empty())
       return emitOpError("name must be non-empty when provided");
   }
 
@@ -894,16 +884,12 @@ LogicalResult AsyncMemNMOp::verify() {
 }
 
 LogicalResult SyncMemNMOp::verify() {
-  auto rdAttr = (*this)->getAttrOfType<IntegerAttr>("rd_ports");
-  auto wrAttr = (*this)->getAttrOfType<IntegerAttr>("wr_ports");
-  if (!rdAttr || !wrAttr)
+  auto rdPorts = getRdPorts();
+  auto wrPorts = getWrPorts();
+  if (!rdPorts || !wrPorts)
     return emitOpError("requires integer attributes `rd_ports`/`wr_ports`");
-  int64_t R = rdAttr.getValue().getSExtValue();
-  int64_t W = wrAttr.getValue().getSExtValue();
-  if (R <= 0 || R > 64)
-    return emitOpError("rd_ports must be in 1..64");
-  if (W <= 0)
-    return emitOpError("wr_ports must be > 0");
+  int64_t R = static_cast<int64_t>(*rdPorts);
+  int64_t W = static_cast<int64_t>(*wrPorts);
   if ((int64_t)getRens().size() != R || (int64_t)getRaddrs().size() != R)
     return emitOpError("rens/raddrs sizes must equal rd_ports");
   if ((int64_t)getResultTypes().size() != R)
@@ -948,15 +934,15 @@ LogicalResult SyncMemNMOp::verify() {
     if (v.getType() != strbTy)
       return emitOpError("all wstrbs must share one type");
 
-  auto depthAttr = (*this)->getAttrOfType<IntegerAttr>("depth");
+  auto depthAttr = getDepth();
   if (!depthAttr)
     return emitOpError("requires integer attribute `depth` (entries)");
-  int64_t depth = depthAttr.getValue().getSExtValue();
+  int64_t depth = static_cast<int64_t>(*depthAttr);
   if (depth <= 0)
     return emitOpError("depth must be > 0");
 
-  if (auto nameAttr = (*this)->getAttrOfType<StringAttr>("name")) {
-    if (nameAttr.getValue().empty())
+  if (auto nameAttr = getName()) {
+    if (nameAttr->empty())
       return emitOpError("name must be non-empty when provided");
   }
 
@@ -975,10 +961,10 @@ LogicalResult AsyncFifoOp::verify() {
   auto outTy = getOutData().getType();
   if (inTy != outTy)
     return emitOpError("out_data type must match in_data type");
-  auto depthAttr = (*this)->getAttrOfType<IntegerAttr>("depth");
+  auto depthAttr = getDepth();
   if (!depthAttr)
     return emitOpError("requires integer attribute `depth`");
-  std::int64_t depth = depthAttr.getValue().getSExtValue();
+  std::int64_t depth = static_cast<std::int64_t>(*depthAttr);
   if (depth < 2)
     return emitOpError("depth must be >= 2");
   // Prototype async FIFO assumes a power-of-two depth for gray-code pointers.
