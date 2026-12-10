@@ -13,7 +13,6 @@
 #include "pyc_bits.hpp"
 #include "pyc_trace_bin.hpp"
 #include "pyc_vcd.hpp"
-#include "pyc_vec.hpp"
 
 namespace pyc::cpp {
 
@@ -56,10 +55,10 @@ template <typename T>
 struct has_eval<T, std::void_t<decltype(std::declval<T &>().eval())>> : std::true_type {};
 
 template <typename T, typename = void>
-struct has_transfer : std::false_type {};
+struct has_tick_commit : std::false_type {};
 
 template <typename T>
-struct has_transfer<T, std::void_t<decltype(std::declval<T &>().transfer())>> : std::true_type {};
+struct has_tick_commit<T, std::void_t<decltype(std::declval<T &>().tick_commit())>> : std::true_type {};
 
 // DUT may provide split posedge/negedge tick for faster simulation.
 template <typename T, typename = void>
@@ -84,9 +83,9 @@ inline void maybe_comb(T &dut) {
 }
 
 template <typename T>
-inline void maybe_transfer(T &dut) {
-  if constexpr (has_transfer<T>::value) {
-    dut.transfer();
+inline void maybe_tick_commit(T &dut) {
+  if constexpr (has_tick_commit<T>::value) {
+    dut.tick_commit();
   }
 }
 
@@ -95,7 +94,7 @@ inline void maybe_tick_posedge(T &dut) {
   if constexpr (has_tick_posedge<T>::value) {
     dut.tick_posedge();
   } else {
-    dut.tick();
+    dut.tick_sample();
   }
 }
 
@@ -104,7 +103,7 @@ inline void maybe_tick_negedge(T &dut) {
   if constexpr (has_tick_negedge<T>::value) {
     dut.tick_negedge();
   } else {
-    dut.tick();
+    dut.tick_sample();
   }
 }
 
@@ -125,16 +124,6 @@ public:
     if (!vcd_)
       return false;
     return vcd_->add(sig, name);
-  }
-
-  // Vector signals fan out to one VCD wire per leaf lane under indexed names
-  // (e.g. "a[0][1]"), matching the per-lane probe registration convention.
-  template <typename T, std::size_t N>
-  bool vcdTrace(Vec<T, N> &sig, const std::string &name) {
-    bool ok = true;
-    for (std::size_t i = 0; i < N; ++i)
-      ok = vcdTrace(sig[i], name + "[" + std::to_string(i) + "]") && ok;
-    return ok;
   }
 
   bool enableLog(const std::string &path) {
@@ -180,8 +169,8 @@ public:
     }
 
     // Sequential update (modules detect posedges internally).
-    dut_.tick();
-    detail::maybe_transfer(dut_);
+    dut_.tick_sample();
+    detail::maybe_tick_commit(dut_);
 
     // Re-evaluate combinational logic after state updates.
     detail::maybe_comb(dut_);
@@ -263,9 +252,9 @@ public:
       detail::maybe_comb(dut_);
       trace->writeCombPhase(cycle);
       c.set(true);
-      dut_.tick();
+      dut_.tick_sample();
       trace->writeTickPhase(cycle);
-      detail::maybe_transfer(dut_);
+      detail::maybe_tick_commit(dut_);
       detail::maybe_comb(dut_);
       trace->writeCommitPhase(cycle);
       if (shouldDumpVcd(time_))
@@ -274,8 +263,8 @@ public:
 
       // Negedge bookkeeping (no extra combinational settle needed here).
       c.set(false);
-      dut_.tick();
-      detail::maybe_transfer(dut_);
+      dut_.tick_sample();
+      detail::maybe_tick_commit(dut_);
       if (shouldDumpVcd(time_))
         vcd_->dump(time_);
       time_++;
@@ -302,11 +291,11 @@ public:
       }
 
       // Sequential update (modules detect posedges internally).
-      dut_.tick();
+      dut_.tick_sample();
       if (will_posedge)
         trace->writeTickPhase(cycle);
 
-      detail::maybe_transfer(dut_);
+      detail::maybe_tick_commit(dut_);
 
       // Re-evaluate combinational logic after state updates.
       detail::maybe_comb(dut_);
@@ -340,7 +329,7 @@ private:
         detail::maybe_comb(dut_);
         c.set(true);
         detail::maybe_tick_posedge(dut_);
-        detail::maybe_transfer(dut_);
+        detail::maybe_tick_commit(dut_);
         detail::maybe_comb(dut_);
         if (shouldDumpVcd(time_))
           vcd_->dump(time_);
@@ -349,7 +338,7 @@ private:
         // Negedge bookkeeping (no extra combinational settle needed here).
         c.set(false);
         detail::maybe_tick_negedge(dut_);
-        detail::maybe_transfer(dut_);
+        detail::maybe_tick_commit(dut_);
         if (shouldDumpVcd(time_))
           vcd_->dump(time_);
         time_++;
@@ -361,12 +350,12 @@ private:
       detail::maybe_comb(dut_);
       c.set(true);
       detail::maybe_tick_posedge(dut_);
-      detail::maybe_transfer(dut_);
+      detail::maybe_tick_commit(dut_);
       detail::maybe_comb(dut_);
       time_++;
       c.set(false);
       detail::maybe_tick_negedge(dut_);
-      detail::maybe_transfer(dut_);
+      detail::maybe_tick_commit(dut_);
       time_++;
     }
   }
@@ -376,8 +365,8 @@ private:
       if (c.shouldToggle(time_))
         c.toggle();
     }
-    dut_.tick();
-    detail::maybe_transfer(dut_);
+    dut_.tick_sample();
+    detail::maybe_tick_commit(dut_);
     detail::maybe_comb(dut_);
     time_++;
   }
