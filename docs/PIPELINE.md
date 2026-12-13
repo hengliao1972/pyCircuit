@@ -82,7 +82,9 @@ Local primitives (regs/fifos/mems/cdc) keep the dirty polls. It requires the
 two-phase protocol: `tick_sample()` is called once per clock edge, so the clock
 operand already guarantees a tick. Pure combinational child instances without a
 clock operand are then visited on every edge instead of only when a data input
-changes. Default off; the default emit text is unchanged.
+changes. External child instances (`pyc.ext_module`) are covered as well, so
+their `tick_sample()` must be edge-driven or stateless. Default off; the default
+emit text is unchanged.
 
 ## CLI entrypoints
 

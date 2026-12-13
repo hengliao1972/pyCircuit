@@ -53,6 +53,7 @@ nopoll_text = open(sys.argv[2]).read()
 keys = re.findall(r"bool _pyc_tick_dirty_(\w+) =", default_text)
 if not keys:
     raise SystemExit("no child-instance dispatch blocks")
+expected = {"u_child0__inst": 4, "u_child1__inst": 4, "u_comb__inst": 2}
 for key in keys:
     polls = len(re.findall(r"%s_tick_input_\d+ != " % re.escape(key), default_text))
     block = re.search(
@@ -64,8 +65,10 @@ for key in keys:
     if block is None:
         raise SystemExit("missing dirty block for %s" % key)
     copies = len(re.findall(r"%s->\w+ = " % re.escape(key), block.group(1)))
-    if polls == 0 or polls != copies:
-        raise SystemExit("child %s polls=%d copies=%d" % (key, polls, copies))
+    want = expected.get(key)
+    if want is None or polls != want or copies != want:
+        raise SystemExit("child %s polls=%d copies=%d expected=%s"
+                         % (key, polls, copies, want))
 if nopoll_text.count("->tick_sample()") != len(keys):
     raise SystemExit("nopoll tick calls %d != children %d"
                      % (nopoll_text.count("->tick_sample()"), len(keys)))
