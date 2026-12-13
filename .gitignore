@@ -278,3 +278,9 @@ docs/gates
 .cppircuit_out/
 .local-bin/
 cpp-ab/
+# Two-stage PGO artifacts (machine and path specific)
+*.gcda
+*.gcno
+*.profraw
+*.profdata
+pgo-data/
