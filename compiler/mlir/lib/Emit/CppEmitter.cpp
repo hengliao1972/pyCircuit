@@ -2588,10 +2588,11 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       os << "  " << cppType(operand.getType()) << " " << key
          << "_tick_input_" << index << "{};\n";
   };
-  if (!opts.tickNoPoll) {
-    os << "\n  // State-source snapshots used by dirty tick.\n";
+  os << "\n  // State-source snapshots used by dirty tick.\n";
+  if (!opts.tickNoPoll)
     for (const auto &ii : instInfos)
       emitTickSnapshotDecls(ii.member, ii.op->getOperands());
+  {
     for (auto r : regs)
       emitTickSnapshotDecls(nt.get(r.getQ()) + "_inst", r->getOperands());
     for (auto fifo : fifos)
@@ -2609,8 +2610,8 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     for (auto sync : cdcSyncs)
       emitTickSnapshotDecls(nt.get(sync.getOut()) + "_inst",
                             sync->getOperands());
-    os << "\n";
   }
+  os << "\n";
 
   os << "  bool _pyc_sim_fast_enable = false;\n";
   os << "\n";
@@ -4380,8 +4381,8 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
 
   auto emitStateTickCompute =
       [&](llvm::StringRef key, OperandRange operands, llvm::StringRef indent,
-          auto &&emitCall) {
-        if (opts.tickNoPoll) {
+          auto &&emitCall, bool childInstance = false) {
+        if (opts.tickNoPoll && childInstance) {
           emitCall(indent);
           return;
         }
@@ -4415,7 +4416,8 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
               os << indent << ii.member << "->" << ii.inPorts[j] << " = "
                  << nt.get(inst.getOperand(j)) << ";\n";
             os << indent << ii.member << "->tick_sample();\n";
-          });
+          },
+          /*childInstance=*/true);
     }
     os << "  }\n\n";
   };
@@ -4442,7 +4444,8 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
             os << indent << ii.member << "->" << ii.inPorts[j] << " = "
                << nt.get(inst.getOperand(j)) << ";\n";
           os << indent << ii.member << "->tick_sample();\n";
-        });
+        },
+        /*childInstance=*/true);
     os << "  }\n\n";
     os << "  inline void transfer_inst_" << idx << "() {\n";
     os << "    " << ii.member << "->tick_commit();\n";

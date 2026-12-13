@@ -76,11 +76,12 @@ See [cpp_device_pch.md](cpp_device_pch.md).
 
 ### Optional unconditional tick dispatch
 
-`--cpp-tick-nopoll` drops the per-input `_tick_input_*` shadow polls and emits
-the child port assignments plus `tick_sample()` unconditionally. It requires the
+`--cpp-tick-nopoll` drops the per-input `_tick_input_*` shadow polls for child
+instances and emits their port assignments plus `tick_sample()` unconditionally.
+Local primitives (regs/fifos/mems/cdc) keep the dirty polls. It requires the
 two-phase protocol: `tick_sample()` is called once per clock edge, so the clock
-operand already guarantees a tick. Pure combinational children without a clock
-operand are then visited on every edge instead of only when a data input
+operand already guarantees a tick. Pure combinational child instances without a
+clock operand are then visited on every edge instead of only when a data input
 changes. Default off; the default emit text is unchanged.
 
 ## CLI entrypoints
