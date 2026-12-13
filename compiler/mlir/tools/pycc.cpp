@@ -158,7 +158,9 @@ static llvm::cl::opt<unsigned> cppShardMaxAstNodes(
 static llvm::cl::opt<bool> cppTickNoPoll(
     "cpp-tick-nopoll",
     llvm::cl::desc("Emit unconditional child tick dispatch (port assignments + tick call) "
-                   "instead of per-input dirty polls; requires tick_sample at every clock edge"),
+                   "instead of per-input dirty polls; requires tick_sample() once per clock "
+                   "edge (two-phase protocol), and pure comb children without a clock operand "
+                   "are then visited on every edge"),
     llvm::cl::init(false));
 
 static llvm::cl::opt<unsigned> cppParallelInstances(

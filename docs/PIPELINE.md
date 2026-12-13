@@ -74,6 +74,15 @@ See [cpp_member_placement.md](cpp_member_placement.md).
 
 See [cpp_device_pch.md](cpp_device_pch.md).
 
+### Optional unconditional tick dispatch
+
+`--cpp-tick-nopoll` drops the per-input `_tick_input_*` shadow polls and emits
+the child port assignments plus `tick_sample()` unconditionally. It requires the
+two-phase protocol: `tick_sample()` is called once per clock edge, so the clock
+operand already guarantees a tick. Pure combinational children without a clock
+operand are then visited on every edge instead of only when a data input
+changes. Default off; the default emit text is unchanged.
+
 ## CLI entrypoints
 
 Emit a single `.pyc`:
