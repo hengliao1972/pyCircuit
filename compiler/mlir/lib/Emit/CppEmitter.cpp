@@ -2588,27 +2588,29 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       os << "  " << cppType(operand.getType()) << " " << key
          << "_tick_input_" << index << "{};\n";
   };
-  os << "\n  // State-source snapshots used by dirty tick.\n";
-  for (const auto &ii : instInfos)
-    emitTickSnapshotDecls(ii.member, ii.op->getOperands());
-  for (auto r : regs)
-    emitTickSnapshotDecls(nt.get(r.getQ()) + "_inst", r->getOperands());
-  for (auto fifo : fifos)
-    emitTickSnapshotDecls(nt.get(fifo.getInReady()) + "_inst",
-                          fifo->getOperands());
-  for (auto mem : asyncMemNMs)
-    emitTickSnapshotDecls(asyncMemNMInstName.lookup(mem.getOperation()),
-                          mem->getOperands());
-  for (auto mem : syncMemNMs)
-    emitTickSnapshotDecls(syncMemNMInstName.lookup(mem.getOperation()),
-                          mem->getOperands());
-  for (auto fifo : asyncFifos)
-    emitTickSnapshotDecls(nt.get(fifo.getInReady()) + "_inst",
-                          fifo->getOperands());
-  for (auto sync : cdcSyncs)
-    emitTickSnapshotDecls(nt.get(sync.getOut()) + "_inst",
-                          sync->getOperands());
-  os << "\n";
+  if (!opts.tickNoPoll) {
+    os << "\n  // State-source snapshots used by dirty tick.\n";
+    for (const auto &ii : instInfos)
+      emitTickSnapshotDecls(ii.member, ii.op->getOperands());
+    for (auto r : regs)
+      emitTickSnapshotDecls(nt.get(r.getQ()) + "_inst", r->getOperands());
+    for (auto fifo : fifos)
+      emitTickSnapshotDecls(nt.get(fifo.getInReady()) + "_inst",
+                            fifo->getOperands());
+    for (auto mem : asyncMemNMs)
+      emitTickSnapshotDecls(asyncMemNMInstName.lookup(mem.getOperation()),
+                            mem->getOperands());
+    for (auto mem : syncMemNMs)
+      emitTickSnapshotDecls(syncMemNMInstName.lookup(mem.getOperation()),
+                            mem->getOperands());
+    for (auto fifo : asyncFifos)
+      emitTickSnapshotDecls(nt.get(fifo.getInReady()) + "_inst",
+                            fifo->getOperands());
+    for (auto sync : cdcSyncs)
+      emitTickSnapshotDecls(nt.get(sync.getOut()) + "_inst",
+                            sync->getOperands());
+    os << "\n";
+  }
 
   os << "  bool _pyc_sim_fast_enable = false;\n";
   os << "\n";
@@ -4379,6 +4381,10 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   auto emitStateTickCompute =
       [&](llvm::StringRef key, OperandRange operands, llvm::StringRef indent,
           auto &&emitCall) {
+        if (opts.tickNoPoll) {
+          emitCall(indent);
+          return;
+        }
         std::string dirty = "_pyc_tick_dirty_" + key.str();
         os << indent << "bool " << dirty << " = !" << key
            << "_tick_inputs_valid;\n";

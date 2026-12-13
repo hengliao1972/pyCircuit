@@ -81,6 +81,9 @@ struct CppEmitterOptions {
   // N >= 2 = fork the independent instances of one stage onto an N-way
   // persistent pool).
   unsigned parallelInstances = 1;
+  // Emit the unconditional tick dispatch: every child port assignment and the
+  // tick call run on each tick, without the _tick_input_* shadow polls.
+  bool tickNoPoll = false;
   std::string probePlanPath{};
 };
 
