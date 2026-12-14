@@ -2856,6 +2856,8 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   if (hasPrimitiveBindings)
     os << "    _pyc_validate_primitive_bindings();\n";
   os << "    _pyc_init_runtime_controls();\n";
+  if (!fusedRegLoopIds.empty() && !combs.empty())
+    os << "    _pyc_fused_register();\n";
   os << "    #ifdef PYC_ENABLE_CTOR_EVAL\n";
   os << "    eval();\n";
   os << "    #endif\n";
@@ -2864,11 +2866,10 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   // Build the lane -> producer-result table for fused loops, plus the
   // always-marked lanes (next value has no comb producer). Every fused lane must
   // be classified; an unknown producer is a hard error, never a silent skip.
-  // Each fused loop gets its own mark array and stale flag: its lanes are a
-  // separate index space, so one loop's marks must never be read by another.
+  // Each fused loop gets its own mark array: its lanes are a separate index
+  // space, so one loop's marks must never be read by another.
   struct LoopMarkInfo {
     std::string array;
-    std::string stale;
     llvm::SmallVector<std::pair<unsigned, std::uint64_t>, 16> always;
     std::size_t lanes = 0;
     std::size_t words = 0;
@@ -2890,7 +2891,6 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     for (int64_t loopId : fusedRegLoopIds) {
       LoopMarkInfo &info = loopMarks[loopId];
       info.array = "_pyc_lane_marks_" + std::to_string(loopId);
-      info.stale = "_pyc_lane_mark_stale_" + std::to_string(loopId);
       unsigned lane = 0;
       for (pyc::RegOp r : regLoopRegs[loopId]) {
         Operation *def = r.getNext().getDefiningOp();
@@ -2940,7 +2940,68 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       const LoopMarkInfo &info = loopMarks[loopId];
       os << "  std::array<std::uint64_t, " << info.words << "> " << info.array
          << "{};\n";
-      os << "  bool " << info.stale << " = true;\n";
+    }
+    // Fused loops commit through one table-driven walk: a static table of loop
+    // pointers plus the per-loop mark/wake data replaces one emitted block per
+    // loop in tick_sample.
+    if (!combs.empty()) {
+      os << "  std::array<pyc::cpp::RegLoop *, " << fusedRegLoopIds.size()
+         << "> _pyc_fused_loops{};\n";
+      os << "  unsigned _pyc_fused_count = 0;\n";
+      os << "  void _pyc_fused_register() {\n";
+      unsigned job = 0;
+      for (int64_t loopId : fusedRegLoopIds) {
+        std::string loop = regLoopName(loopId);
+        const LoopMarkInfo &markInfo = loopMarks[loopId];
+        std::string wake = "_pyc_fused_wake_" + loop;
+        std::string always = "_pyc_fused_always_" + std::to_string(loopId);
+        llvm::SmallVector<unsigned> wakeOffsets;
+        llvm::SmallVector<std::pair<unsigned, std::uint64_t>> wakeEntries;
+        for (pyc::RegOp r : regLoopRegs[loopId]) {
+          wakeOffsets.push_back(wakeEntries.size());
+          collectFanoutWordMasks(r.getQ(), *schedule, combIndex, wakeEntries);
+        }
+        wakeOffsets.push_back(wakeEntries.size());
+        if (!wakeEntries.empty()) {
+          os << "    static constexpr pyc::cpp::FusedLaneWake<"
+             << wakeOffsets.size() - 1 << ", " << wakeEntries.size() << "> "
+             << wake << "{{{";
+          llvm::interleaveComma(wakeOffsets, os,
+                                [&](unsigned o) { os << o << "u"; });
+          os << "}},{{";
+          llvm::interleaveComma(wakeEntries, os, [&](const auto &e) {
+            os << "{" << e.first << "u, 0x" << llvm::utohexstr(e.second)
+               << "ull}";
+          });
+          os << "}}};\n";
+          os << "    static constexpr std::array<std::pair<unsigned, "
+                "std::uint64_t>, "
+             << markInfo.always.size() << "> " << always << "{{\n";
+          for (const auto &wm : markInfo.always)
+            os << "        {" << wm.first << "u, 0x"
+               << llvm::utohexstr(wm.second) << "ull},\n";
+          os << "    }};\n";
+        }
+        const unsigned tailBits = static_cast<unsigned>(
+            markInfo.lanes - (markInfo.words - 1) * 64u);
+        const std::uint64_t tailMask =
+            tailBits == 64 ? ~std::uint64_t{0}
+                           : ((std::uint64_t{1} << tailBits) - 1);
+        os << "    _pyc_fused_loops[" << job++ << "] = &" << loop << ";\n";
+        os << "    " << loop << ".set_fused_commit(" << markInfo.array
+           << ".data(), ";
+        if (wakeEntries.empty()) {
+          os << "nullptr, 0, nullptr, nullptr, " << markInfo.words
+             << "u, 0x0ull);\n";
+        } else {
+          os << always << ".data(), " << markInfo.always.size() << "u, " << wake
+             << ".offsets.data(), " << wake << ".entries.data(), "
+             << markInfo.words << "u, 0x" << llvm::utohexstr(tailMask)
+             << "ull);\n";
+        }
+      }
+      os << "    _pyc_fused_count = " << fusedRegLoopIds.size() << "u;\n";
+      os << "  }\n\n";
     }
   }
 
@@ -4642,90 +4703,17 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   if (!fusedRegLoopIds.empty()) {
     // Single-phase update for fused lanes: runs after every other element
     // sampled its inputs, so no compute stage can observe a fused q early.
-    // The wake is table-driven: direct_commit()'s per-lane dirty bitmap is
-    // walked by FusedLaneWake::apply (set-bit iteration per 64-lane word),
-    // replacing one emitted branch per lane with a shared tiny loop; the
-    // per-lane fanout (comb word, OR mask) pairs live in constexpr rodata.
+    // Commit walks one registered loop table; per-loop marks, gate state and
+    // wake fanout live in the loop objects instead of in tick_sample.
     os << "    if (_pyc_fused_rise) {\n";
-    for (int64_t loopId : fusedRegLoopIds) {
-      std::string loop = regLoopName(loopId);
-      llvm::SmallVector<unsigned> wakeOffsets;
-      llvm::SmallVector<std::pair<unsigned, uint64_t>> wakeEntries;
-      for (pyc::RegOp r : regLoopRegs[loopId]) {
-        wakeOffsets.push_back(wakeEntries.size());
-        collectFanoutWordMasks(r.getQ(), *schedule, combIndex, wakeEntries);
-      }
-      wakeOffsets.push_back(wakeEntries.size());
-      if (wakeEntries.empty()) {
-        // No comb fanout at all (e.g. a fixture whose only state is one
-        // fused reg): the wake table would be empty and apply() dead code —
-        // and _pyc_comb_dirty is not declared when the function has no
-        // combs. Commit directly.
-        os << "      " << loop << ".direct_commit();\n";
-        continue;
-      }
-      std::string wake = "_pyc_fused_wake_" + loop;
-      os << "      static constexpr pyc::cpp::FusedLaneWake<"
-         << wakeOffsets.size() - 1 << ", " << wakeEntries.size() << "> "
-         << wake << "{{{";
-      llvm::interleaveComma(wakeOffsets, os,
-                            [&](unsigned o) { os << o << "u"; });
-      os << "}},{{";
-      llvm::interleaveComma(wakeEntries, os, [&](const auto &e) {
-        os << "{" << e.first << "u, 0x" << llvm::utohexstr(e.second)
-           << "ull}";
-      });
-      os << "}}};\n";
-      // Only lanes whose next value changed (plus the always marked ones)
-      // are sampled; first rise / reset / en 0->1 fall back to a full walk.
-      // Marks are cleared in place after the walk (consume-in-place).
-      // Loop-local array/flag: another loop's marks must never be consumed here.
-      const LoopMarkInfo &markInfo = loopMarks[loopId];
-      pyc::RegOp lane0 = regLoopRegs[loopId].front();
-      const std::string rstName = nt.get(lane0.getRst());
-      const std::string enName = nt.get(lane0.getEn());
-      os << "      {\n";
-      os << "        const bool _pyc_go = " << rstName << ".toBool() | " << enName
-         << ".toBool();\n";
-      os << "        const bool _pyc_full = " << markInfo.stale << " || " << rstName
-         << ".toBool();\n";
-      os << "        if (_pyc_go) {\n";
-      os << "          static constexpr std::array<std::pair<unsigned, "
-            "std::uint64_t>, "
-         << markInfo.always.size() << "> _pyc_lane_always{{\n";
-      for (const auto &wm : markInfo.always)
-        os << "              {" << wm.first << "u, 0x" << llvm::utohexstr(wm.second)
-           << "ull},\n";
-      os << "          }};\n";
-      // Full fill covers real lanes only: the last mark word gets the lane
-      // tail mask (lanes is compile-time known) instead of ~0, so marks never
-      // carry padding bits and direct_commit_marked needs no bounds check.
-      const unsigned tailBits = static_cast<unsigned>(
-          markInfo.lanes - (markInfo.words - 1) * 64u);
-      const std::uint64_t tailMask =
-          tailBits == 64 ? ~std::uint64_t{0}
-                         : ((std::uint64_t{1} << tailBits) - 1);
-      os << "          if (_pyc_full) {\n";
-      if (markInfo.words > 1)
-        os << "            for (unsigned _w = 0; _w + 1 < " << markInfo.words
-           << "u; ++_w) " << markInfo.array << "[_w] = ~std::uint64_t{0};\n";
-      os << "            " << markInfo.array << "[" << (markInfo.words - 1)
-         << "u] = 0x" << llvm::utohexstr(tailMask) << "ull;\n";
-      os << "          } else {\n";
-      os << "            for (const auto &[_w, _m] : _pyc_lane_always) "
-         << markInfo.array << "[_w] |= _m;\n";
-      os << "          }\n";
-      os << "          " << wake << ".apply(" << loop
-         << ".direct_commit_marked(" << markInfo.array << ".data(), "
-         << markInfo.words << "u), _pyc_comb_dirty);\n";
-      os << "        } else {\n";
-      os << "          " << loop << ".direct_commit();\n";
-      os << "        }\n";
-      os << "        for (auto &_w : " << markInfo.array << ") _w = 0;\n";
-      os << "        " << markInfo.stale << " = !_pyc_go || " << rstName
-         << ".toBool();\n";
-      os << "      }\n";
-      continue;
+    if (combs.empty()) {
+      // No comb fanout: the wake table would be empty, and _pyc_comb_dirty is
+      // not declared when the function has no combs. Commit directly.
+      for (int64_t loopId : fusedRegLoopIds)
+        os << "      " << regLoopName(loopId) << ".direct_commit();\n";
+    } else {
+      os << "      for (unsigned _pyc_fused_i = 0; _pyc_fused_i < _pyc_fused_count; ++_pyc_fused_i)\n";
+      os << "        _pyc_fused_loops[_pyc_fused_i]->fused_commit(_pyc_comb_dirty);\n";
     }
     os << "    }\n";
   }
