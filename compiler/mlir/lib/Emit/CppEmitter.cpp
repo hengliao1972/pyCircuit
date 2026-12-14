@@ -2589,8 +2589,6 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
          << "_tick_input_" << index << "{};\n";
   };
   os << "\n  // State-source snapshots used by dirty tick.\n";
-  for (const auto &ii : instInfos)
-    emitTickSnapshotDecls(ii.member, ii.op->getOperands());
   for (auto r : regs)
     emitTickSnapshotDecls(nt.get(r.getQ()) + "_inst", r->getOperands());
   for (auto fifo : fifos)
@@ -4457,21 +4455,20 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
         os << indent << "}\n";
       };
 
+  // Child instances tick unconditionally; local primitives keep polls.
+  auto emitChildTick = [&](const InstInfo &ii, llvm::StringRef indent) {
+    auto inst = ii.op;
+    for (unsigned j = 0; j < inst.getNumOperands(); ++j)
+      os << indent << ii.member << "->" << ii.inPorts[j] << " = "
+         << nt.get(inst.getOperand(j)) << ";\n";
+    os << indent << ii.member << "->tick_sample();\n";
+  };
+
   auto emitTickComputePart = [&](unsigned begin, unsigned end, unsigned partIdx) {
     os << "  inline void tick_part_" << partIdx << "() {\n";
     // Sub-modules (inputs + tick).
-    for (unsigned i = begin; i < end && i < instInfos.size(); ++i) {
-      const auto &ii = instInfos[i];
-      auto inst = ii.op;
-      emitStateTickCompute(
-          ii.member, inst->getOperands(), "    ",
-          [&](llvm::StringRef indent) {
-            for (unsigned j = 0; j < inst.getNumOperands(); ++j)
-              os << indent << ii.member << "->" << ii.inPorts[j] << " = "
-                 << nt.get(inst.getOperand(j)) << ";\n";
-            os << indent << ii.member << "->tick_sample();\n";
-          });
-    }
+    for (unsigned i = begin; i < end && i < instInfos.size(); ++i)
+      emitChildTick(instInfos[i], "    ");
     os << "  }\n\n";
   };
 
@@ -4489,15 +4486,8 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   // only its own ports and its own inputs, and writes only its own state).
   auto emitTickInstanceMethods = [&](unsigned idx) {
     const auto &ii = instInfos[idx];
-    auto inst = ii.op;
     os << "  inline void tick_inst_" << idx << "() {\n";
-    emitStateTickCompute(
-        ii.member, inst->getOperands(), "    ", [&](llvm::StringRef indent) {
-          for (unsigned j = 0; j < inst.getNumOperands(); ++j)
-            os << indent << ii.member << "->" << ii.inPorts[j] << " = "
-               << nt.get(inst.getOperand(j)) << ";\n";
-          os << indent << ii.member << "->tick_sample();\n";
-        });
+    emitChildTick(ii, "    ");
     os << "  }\n\n";
     os << "  inline void transfer_inst_" << idx << "() {\n";
     os << "    " << ii.member << "->tick_commit();\n";
