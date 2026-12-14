@@ -559,7 +559,11 @@ private:
       pending_[lanes[k]] = v;
   }
 
-  void clear_pending() { pending_.assign(q_.size(), 0); }
+  void clear_pending() {
+    char *const p = pending_.data();
+    for (std::size_t i = 0; i < pending_.size(); ++i)
+      p[i] = 0;
+  }
 
   std::vector<std::uint64_t *> q_;
   std::vector<std::uint64_t *> d_;
@@ -676,8 +680,8 @@ public:
 
   CommitResult commit() {
     const std::size_t n = lanes_.size();
-    dirty_.assign(loop_word_count(n), 0);
-    advanced_.assign(loop_word_count(n), 0);
+    zero_words(dirty_);
+    zero_words(advanced_);
     for (std::size_t i = 0; i < n; ++i) {
       if (__builtin_expect(pending_[i] != 0, 0)) {
         const Lane &lane = lanes_[i];
@@ -764,7 +768,15 @@ private:
     unsigned h = head_[i] + 1u;
     return h == depth ? 0u : h;
   }
-  void clear_pending() { pending_.assign(lanes_.size(), 0); }
+  static void zero_words(std::vector<std::uint64_t> &v) {
+    for (std::size_t i = 0; i < v.size(); ++i)
+      v[i] = 0;
+  }
+  void clear_pending() {
+    char *const p = pending_.data();
+    for (std::size_t i = 0; i < pending_.size(); ++i)
+      p[i] = 0;
+  }
 
   std::vector<Lane> lanes_;
   std::vector<std::vector<std::uint64_t>> stages_;
