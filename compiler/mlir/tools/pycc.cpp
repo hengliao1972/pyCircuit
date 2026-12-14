@@ -155,15 +155,6 @@ static llvm::cl::opt<unsigned> cppShardMaxAstNodes(
     llvm::cl::desc("Chunk large eval topologies into helper methods (node budget per chunk; 0 disables chunking)"),
     llvm::cl::init(0));
 
-static llvm::cl::opt<bool> cppTickNoPoll(
-    "cpp-tick-nopoll",
-    llvm::cl::desc("Emit unconditional child-instance tick dispatch (port assignments + "
-                   "tick call) instead of per-input dirty polls; local regs/fifos/mems/cdc "
-                   "keep the dirty polls; requires tick_sample() once per clock edge "
-                   "(two-phase protocol), and pure comb child instances are then visited "
-                   "on every edge"),
-    llvm::cl::init(false));
-
 static llvm::cl::opt<unsigned> cppParallelInstances(
     "cpp-parallel-instances",
     llvm::cl::desc("Fork independent sibling instances of one schedule stage onto a persistent N-way pool "
@@ -2716,7 +2707,6 @@ int main(int argc, char **argv) {
       pyc::CppEmitterOptions cppEmitOpts;
       cppEmitOpts.probePlanPath = probePlanPath;
       cppEmitOpts.parallelInstances = cppParallelInstances;
-      cppEmitOpts.tickNoPoll = cppTickNoPoll;
 
       // Collect direct dependencies per module for header includes.
       llvm::StringMap<llvm::SmallVector<std::string>> deps;
@@ -3077,7 +3067,6 @@ int main(int argc, char **argv) {
     pyc::CppEmitterOptions cppEmitOpts;
     cppEmitOpts.probePlanPath = probePlanPath;
     cppEmitOpts.parallelInstances = cppParallelInstances;
-    cppEmitOpts.tickNoPoll = cppTickNoPoll;
     if (failed(pyc::emitCpp(*module, os, cppEmitOpts)))
       return 1;
     if (failed(writeSingleOutputStats()))

@@ -5,7 +5,6 @@
 
 // A FIFO advances on every tick_sample() call, so the module-level input poll
 // is what keeps a repeated tick at the same clock level from advancing it.
-// Default and --cpp-tick-nopoll must both gate the local FIFO dispatch.
 int main() {
   pyc::gen::fifo_loopback dut;
   dut.clk = pyc::cpp::Wire<1>(0);

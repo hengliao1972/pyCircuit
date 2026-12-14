@@ -25,8 +25,7 @@ void negedge(Dut &dut) {
 }  // namespace
 
 // Drives the two-phase clock protocol over two clocked child instances and one
-// combinational child instance. Prints the cycle count plus an output checksum
-// so the default and --cpp-tick-nopoll models can be compared line by line.
+// combinational child instance. Prints the cycle count plus an output checksum.
 int main() {
   Dut dut;
   constexpr unsigned kCycles = 64;
