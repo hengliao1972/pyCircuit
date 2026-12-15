@@ -52,7 +52,9 @@ def main() -> None:
                     # be dead code — so only pair tables with .apply() when
                     # one is emitted.
                     seg = text[i:j]
-                    if "direct_commit()" not in seg or \
+                    table_driven = "direct_commit()" in seg or \
+                            "fused_commit(_pyc_comb_dirty)" in seg
+                    if not table_driven or \
                             "_pyc_commit_changed_" in seg or \
                             ("FusedLaneWake<" in seg and ".apply(" not in seg):
                         raise AssertionError(
