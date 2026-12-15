@@ -1,5 +1,5 @@
-// Eval-gate equivalence driver: the printed cycles/checksum pair is the
-// behavioral golden for the gated emission.
+// Eval-gate equivalence driver: the same binary protocol runs against models
+// emitted with and without --cpp-eval-gate; the printed checksum must match.
 #include MODEL_HEADER
 
 #include <cstdint>

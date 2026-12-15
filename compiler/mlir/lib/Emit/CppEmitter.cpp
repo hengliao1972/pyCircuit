@@ -1896,7 +1896,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   };
   // Small comb counts do not amortize the fixed gate check over the skipped
   // per-comb dispatch, so the gate is emitted only for dispatch-heavy modules.
-  bool evalGateOn = instances.empty() && combs.size() >= 16 &&
+  bool evalGateOn = opts.evalGate && instances.empty() && combs.size() >= 16 &&
                     !readsStateDirectlyAny(fifos) &&
                     !readsStateDirectlyAny(byteMems) &&
                     !readsStateDirectlyAny(syncMemNMs) &&
