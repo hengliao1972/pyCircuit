@@ -163,12 +163,6 @@ static llvm::cl::opt<unsigned> cppParallelInstances(
                    "enable it when the run has spare CPUs)"),
     llvm::cl::init(1));
 
-static llvm::cl::opt<bool> cppEvalGate(
-    "cpp-eval-gate",
-    llvm::cl::desc("Skip eval() when no change-driven comb is pending and no "
-                   "top-level input changed since the last evaluation"),
-    llvm::cl::init(false));
-
 static llvm::cl::opt<std::string> cppManifestPath(
     "cpp-manifest",
     llvm::cl::desc("C++ compile manifest path (default: <out-dir>/cpp_compile_manifest.json)"),
@@ -2713,7 +2707,6 @@ int main(int argc, char **argv) {
       pyc::CppEmitterOptions cppEmitOpts;
       cppEmitOpts.probePlanPath = probePlanPath;
       cppEmitOpts.parallelInstances = cppParallelInstances;
-      cppEmitOpts.evalGate = cppEvalGate;
 
       // Collect direct dependencies per module for header includes.
       llvm::StringMap<llvm::SmallVector<std::string>> deps;
@@ -3071,11 +3064,10 @@ int main(int argc, char **argv) {
     return 0;
   }
   if (emitKind == "cpp") {
-    pyc::CppEmitterOptions cppEmitOpts;
-    cppEmitOpts.probePlanPath = probePlanPath;
-    cppEmitOpts.parallelInstances = cppParallelInstances;
-    cppEmitOpts.evalGate = cppEvalGate;
-    if (failed(pyc::emitCpp(*module, os, cppEmitOpts)))
+  pyc::CppEmitterOptions cppEmitOpts;
+  cppEmitOpts.probePlanPath = probePlanPath;
+  cppEmitOpts.parallelInstances = cppParallelInstances;
+  if (failed(pyc::emitCpp(*module, os, cppEmitOpts)))
       return 1;
     if (failed(writeSingleOutputStats()))
       return 1;

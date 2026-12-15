@@ -1,5 +1,5 @@
-// Eval-gate equivalence driver: the same binary protocol runs against models
-// emitted with and without --cpp-eval-gate; the printed checksum must match.
+// Eval-gate equivalence driver: the printed cycles/checksum pair is the
+// behavioral golden for the gated emission.
 #include MODEL_HEADER
 
 #include <cstdint>
@@ -24,14 +24,15 @@ int main() {
   dut.eval();
 
   auto step = [&]() {
-    dut.eval();
     dut.clk = pyc::cpp::Wire<1>(1);
-    dut.tick();
-    dut.transfer();
+    dut.eval();
+    dut.tick_sample();
+    dut.tick_commit();
     dut.eval();
     dut.clk = pyc::cpp::Wire<1>(0);
-    dut.tick();
-    dut.transfer();
+    dut.eval();
+    dut.tick_sample();
+    dut.tick_commit();
     dut.eval();
   };
 

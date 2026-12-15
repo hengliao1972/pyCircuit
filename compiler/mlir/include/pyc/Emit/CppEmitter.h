@@ -83,7 +83,6 @@ struct CppEmitterOptions {
   unsigned parallelInstances = 1;
   // Skip eval() when no state commit or top-level input changed since the
   // previous evaluation (change-driven models only).
-  bool evalGate = false;
   std::string probePlanPath{};
 };
 
