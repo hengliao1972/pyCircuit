@@ -11,7 +11,9 @@ namespace pyc {
 std::unique_ptr<::mlir::Pass> createCombCanonicalizePass();
 std::unique_ptr<::mlir::Pass> createSelectFoldPass();
 std::unique_ptr<::mlir::Pass> createInlineFunctionsPass();
-std::unique_ptr<::mlir::Pass> createFuseCombPass();
+std::unique_ptr<::mlir::Pass>
+createFuseCombPass(std::string partitionMode = "signature",
+                   unsigned smallPartCutoff = 20);
 std::unique_ptr<::mlir::Pass> createEliminateWiresPass();
 std::unique_ptr<::mlir::Pass> createCombineDelayChainsPass();
 std::unique_ptr<::mlir::Pass> createRetimePipelinesPass();

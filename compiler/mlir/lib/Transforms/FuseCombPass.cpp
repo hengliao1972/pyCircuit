@@ -14,8 +14,13 @@
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/STLExtras.h"
 
+#include <algorithm>
+#include <cassert>
+#include <cstdint>
 #include <map>
 #include <numeric>
+#include <string>
+#include <vector>
 
 using namespace mlir;
 
@@ -259,7 +264,708 @@ static void splitRun(ArrayRef<Operation *> run, Operation *end,
   }
 }
 
-static llvm::DenseSet<Operation *> splitRuns(Block &block) {
+// ESSENT-style acyclic DAG partitioner (MFFC coarsening + single-input /
+// sibling / overlap / downward small-part merges + topological ordering).
+// External inputs (ports, state sources, polled-input latches) are represented
+// as excluded virtual source nodes so input-set similarity and degree metrics
+// reflect real shared dependencies without ever merging external values.
+class EssentAcyclicPartitioner {
+public:
+  EssentAcyclicPartitioner(ArrayRef<Operation *> realOps,
+                           const llvm::DenseMap<Operation *, unsigned> &opToNode)
+      : numRealNodes(static_cast<unsigned>(realOps.size())) {
+    llvm::DenseMap<Value, unsigned> extInputToNode;
+    auto getOrAddExt = [&](Value v) -> unsigned {
+      auto [it, inserted] =
+          extInputToNode.try_emplace(v, numRealNodes + extInputToNode.size());
+      return it->second;
+    };
+
+    llvm::SmallVector<std::pair<unsigned, unsigned>> rawEdges;
+    llvm::SmallVector<std::pair<unsigned, unsigned>> rawForbidden;
+    for (unsigned v = 0; v < numRealNodes; ++v) {
+      Operation *op = realOps[v];
+      for (Value val : op->getOperands()) {
+        Operation *def = val.getDefiningOp();
+        if (def && isa<pyc::ConstantOp>(def))
+          continue;
+        auto it = opToNode.find(def);
+        if (it != opToNode.end()) {
+          if (it->second != v)
+            rawEdges.emplace_back(it->second, v);
+          continue;
+        }
+        unsigned extId = getOrAddExt(val);
+        rawEdges.emplace_back(extId, v);
+
+        // Preserve wire-in-run ordering and forbid fusing a wire reader with
+        // the op in the same run that drives that wire via pyc.assign.
+        if (def && isa<pyc::WireOp>(def)) {
+          for (OpOperand &use : val.getUses()) {
+            auto assign = dyn_cast<pyc::AssignOp>(use.getOwner());
+            if (!assign || use.getOperandNumber() != 0)
+              continue;
+            auto srcIt = opToNode.find(assign.getSrc().getDefiningOp());
+            if (srcIt == opToNode.end() || srcIt->second == v)
+              continue;
+            unsigned u = srcIt->second;
+            if (u < v)
+              rawEdges.emplace_back(u, v);
+            rawForbidden.emplace_back(u, v);
+          }
+        }
+      }
+    }
+
+    numTotalNodes = numRealNodes + static_cast<unsigned>(extInputToNode.size());
+    inNeigh.resize(numTotalNodes);
+    outNeigh.resize(numTotalNodes);
+    idToMergeId.resize(numTotalNodes);
+    members.resize(numTotalNodes);
+    alive.assign(numTotalNodes, 1);
+    excluded.assign(numTotalNodes, 0);
+    visitStamp.assign(numTotalNodes, 0);
+    level.assign(numTotalNodes, 0);
+
+    for (unsigned i = 0; i < numTotalNodes; ++i) {
+      idToMergeId[i] = i;
+      members[i].push_back(i);
+      if (i >= numRealNodes)
+        excluded[i] = 1;
+    }
+
+    for (auto [u, v] : rawEdges) {
+      outNeigh[u].push_back(v);
+      inNeigh[v].push_back(u);
+    }
+    for (unsigned i = 0; i < numTotalNodes; ++i) {
+      sortUnique(inNeigh[i]);
+      sortUnique(outNeigh[i]);
+    }
+
+    if (!rawForbidden.empty()) {
+      hasForbidden = true;
+      forbidden.resize(numTotalNodes);
+      for (auto [u, v] : rawForbidden) {
+        forbidden[u].push_back(v);
+        forbidden[v].push_back(u);
+      }
+      for (unsigned i = 0; i < numTotalNodes; ++i)
+        sortUnique(forbidden[i]);
+    }
+  }
+
+  void partition(unsigned smallPartCutoff) {
+    coarsenWithMFFCs();
+    mergeSingleInputPartsIntoParents(smallPartCutoff);
+    mergeSmallSiblings(smallPartCutoff);
+    mergeSmallParts(smallPartCutoff, 0.5);
+    mergeSmallPartsDown(smallPartCutoff);
+    mergeSmallParts(2 * smallPartCutoff, 0.25);
+  }
+
+  // Returns live non-excluded partition IDs in valid topological order.
+  llvm::SmallVector<unsigned> topoSortPartitions() const {
+    llvm::SmallVector<unsigned> inDeg(numTotalNodes, 0);
+    llvm::SmallVector<unsigned> queue;
+    unsigned liveRealParts = 0;
+    for (unsigned id = 0; id < numTotalNodes; ++id) {
+      if (!alive[id] || excluded[id])
+        continue;
+      ++liveRealParts;
+      unsigned deg = 0;
+      for (unsigned p : inNeigh[id])
+        if (alive[p] && !excluded[p])
+          ++deg;
+      inDeg[id] = deg;
+      if (deg == 0)
+        queue.push_back(id);
+    }
+
+    llvm::SmallVector<unsigned> order;
+    order.reserve(liveRealParts);
+    for (size_t head = 0; head < queue.size(); ++head) {
+      unsigned u = queue[head];
+      order.push_back(u);
+      for (unsigned v : outNeigh[u]) {
+        if (!alive[v] || excluded[v])
+          continue;
+        if (--inDeg[v] == 0)
+          queue.push_back(v);
+      }
+    }
+    assert(order.size() == liveRealParts &&
+           "ESSENT partitioned graph must remain acyclic");
+    return order;
+  }
+
+  llvm::SmallVector<unsigned, 4> &getMembers(unsigned partId) {
+    return members[partId];
+  }
+
+private:
+  unsigned numRealNodes = 0;
+  unsigned numTotalNodes = 0;
+  bool hasForbidden = false;
+  mutable bool levelsValid = false;
+
+  std::vector<llvm::SmallVector<unsigned, 4>> inNeigh;
+  std::vector<llvm::SmallVector<unsigned, 4>> outNeigh;
+  std::vector<llvm::SmallVector<unsigned, 2>> forbidden;
+  std::vector<unsigned> idToMergeId;
+  std::vector<llvm::SmallVector<unsigned, 4>> members;
+  std::vector<uint8_t> alive;
+  std::vector<uint8_t> excluded;
+
+  mutable std::vector<unsigned> visitStamp;
+  mutable unsigned curStamp = 0;
+  mutable std::vector<unsigned> level;
+
+  template <unsigned N>
+  static void sortUnique(llvm::SmallVector<unsigned, N> &vec) {
+    llvm::sort(vec);
+    vec.erase(std::unique(vec.begin(), vec.end()), vec.end());
+  }
+
+  static unsigned countIntersectionSorted(ArrayRef<unsigned> a,
+                                          ArrayRef<unsigned> b) {
+    unsigned count = 0;
+    size_t i = 0, j = 0;
+    while (i < a.size() && j < b.size()) {
+      if (a[i] < b[j]) {
+        ++i;
+      } else if (b[j] < a[i]) {
+        ++j;
+      } else {
+        ++count;
+        ++i;
+        ++j;
+      }
+    }
+    return count;
+  }
+
+  static int countUnionExcludingPair(ArrayRef<unsigned> a, ArrayRef<unsigned> b,
+                                     unsigned ex1, unsigned ex2) {
+    int count = 0;
+    size_t i = 0, j = 0;
+    while (i < a.size() || j < b.size()) {
+      unsigned v;
+      if (j == b.size() || (i < a.size() && a[i] < b[j])) {
+        v = a[i++];
+      } else if (i == a.size() || b[j] < a[i]) {
+        v = b[j++];
+      } else {
+        v = a[i++];
+        ++j;
+      }
+      if (v != ex1 && v != ex2)
+        ++count;
+    }
+    return count;
+  }
+
+  bool isForbiddenPair(unsigned a, unsigned b) const {
+    if (!hasForbidden)
+      return false;
+    const auto &fa = forbidden[a];
+    return std::binary_search(fa.begin(), fa.end(), b);
+  }
+
+  bool hasForbiddenMerge(ArrayRef<unsigned> ids) const {
+    if (!hasForbidden)
+      return false;
+    for (size_t i = 0; i < ids.size(); ++i)
+      for (size_t j = i + 1; j < ids.size(); ++j)
+        if (isForbiddenPair(ids[i], ids[j]))
+          return true;
+    return false;
+  }
+
+  void recomputeLevels() const {
+    if (levelsValid)
+      return;
+    llvm::SmallVector<unsigned> inDeg(numTotalNodes, 0);
+    llvm::SmallVector<unsigned> queue;
+    for (unsigned id = 0; id < numTotalNodes; ++id) {
+      level[id] = 0;
+      if (!alive[id])
+        continue;
+      unsigned deg = 0;
+      for (unsigned p : inNeigh[id])
+        if (alive[p])
+          ++deg;
+      inDeg[id] = deg;
+      if (deg == 0)
+        queue.push_back(id);
+    }
+    for (size_t head = 0; head < queue.size(); ++head) {
+      unsigned u = queue[head];
+      unsigned nextLvl = level[u] + 1;
+      for (unsigned v : outNeigh[u]) {
+        if (!alive[v])
+          continue;
+        if (nextLvl > level[v])
+          level[v] = nextLvl;
+        if (--inDeg[v] == 0)
+          queue.push_back(v);
+      }
+    }
+    levelsValid = true;
+  }
+
+  // Exact ESSENT Graph.extPathExists: checks whether there exists a path of
+  // length >= 2 from sourceSet to destSet whose first step leaves
+  // sourceSet U destSet.
+  bool extPathExists(ArrayRef<unsigned> sources,
+                     const llvm::SmallDenseSet<unsigned, 8> &sourceSet,
+                     const llvm::SmallDenseSet<unsigned, 8> &destSet,
+                     unsigned maxDestLevel) const {
+    if (++curStamp == 0) {
+      std::fill(visitStamp.begin(), visitStamp.end(), 0);
+      curStamp = 1;
+    }
+    llvm::SmallVector<unsigned, 32> queue;
+    for (unsigned s : sources)
+      visitStamp[s] = curStamp;
+
+    for (unsigned s : sources) {
+      if (levelsValid && level[s] + 1 >= maxDestLevel)
+        continue;
+      for (unsigned nxt : outNeigh[s]) {
+        if (sourceSet.contains(nxt) || destSet.contains(nxt))
+          continue;
+        if (levelsValid && level[nxt] >= maxDestLevel)
+          continue;
+        if (visitStamp[nxt] != curStamp) {
+          visitStamp[nxt] = curStamp;
+          queue.push_back(nxt);
+        }
+      }
+    }
+
+    for (size_t head = 0; head < queue.size(); ++head) {
+      unsigned cur = queue[head];
+      for (unsigned nxt : outNeigh[cur]) {
+        if (destSet.contains(nxt))
+          return true;
+        if (levelsValid && level[nxt] >= maxDestLevel)
+          continue;
+        if (visitStamp[nxt] != curStamp) {
+          visitStamp[nxt] = curStamp;
+          queue.push_back(nxt);
+        }
+      }
+    }
+    return false;
+  }
+
+  bool extPathExistsSingle(unsigned src, unsigned dst) const {
+    if (levelsValid && level[src] + 1 >= level[dst])
+      return false;
+    llvm::SmallDenseSet<unsigned, 8> srcSet{src};
+    llvm::SmallDenseSet<unsigned, 8> dstSet{dst};
+    return extPathExists({src}, srcSet, dstSet,
+                         levelsValid ? level[dst] : ~0u);
+  }
+
+  bool mergeIsAcyclicPair(unsigned u, unsigned v) const {
+    return !extPathExistsSingle(u, v) && !extPathExistsSingle(v, u);
+  }
+
+  bool mergeIsAcyclicSet(ArrayRef<unsigned> ids) const {
+    if (ids.size() == 2)
+      return mergeIsAcyclicPair(ids[0], ids[1]);
+    llvm::SmallDenseSet<unsigned, 8> all(ids.begin(), ids.end());
+    for (unsigned s : ids) {
+      all.erase(s);
+      unsigned maxDestLvl = ~0u;
+      if (levelsValid) {
+        maxDestLvl = 0;
+        for (unsigned d : all)
+          maxDestLvl = std::max(maxDestLvl, level[d]);
+      }
+      llvm::SmallDenseSet<unsigned, 8> one{s};
+      if (extPathExists({s}, one, all, maxDestLvl))
+        return false;
+      all.insert(s);
+    }
+    return true;
+  }
+
+  int numEdgesRemovedByMerge(unsigned a, unsigned b) const {
+    int total = static_cast<int>(inNeigh[a].size() + inNeigh[b].size() +
+                                 outNeigh[a].size() + outNeigh[b].size());
+    int mergedIn = countUnionExcludingPair(inNeigh[a], inNeigh[b], a, b);
+    int mergedOut = countUnionExcludingPair(outNeigh[a], outNeigh[b], a, b);
+    return total - (mergedIn + mergedOut);
+  }
+
+  template <unsigned N>
+  static void replaceGroupWithDest(llvm::SmallVector<unsigned, N> &adj,
+                                   const llvm::SmallDenseSet<unsigned, 8> &inGroup,
+                                   unsigned dest) {
+    bool hasDest = false;
+    size_t write = 0;
+    for (size_t i = 0; i < adj.size(); ++i) {
+      if (inGroup.contains(adj[i]))
+        continue;
+      if (adj[i] == dest)
+        hasDest = true;
+      adj[write++] = adj[i];
+    }
+    adj.resize(write);
+    if (!hasDest) {
+      auto pos = std::lower_bound(adj.begin(), adj.end(), dest);
+      adj.insert(pos, dest);
+    }
+  }
+
+  void mergeGroups(unsigned dest, ArrayRef<unsigned> sources) {
+    llvm::SmallDenseSet<unsigned, 8> inGroup;
+    inGroup.insert(dest);
+    for (unsigned s : sources)
+      inGroup.insert(s);
+
+    for (unsigned s : sources) {
+      for (unsigned m : members[s]) {
+        idToMergeId[m] = dest;
+        members[dest].push_back(m);
+      }
+      members[s].clear();
+      alive[s] = 0;
+    }
+
+    llvm::SmallVector<unsigned, 4> combinedIn;
+    llvm::SmallVector<unsigned, 4> combinedOut;
+    auto collectInto = [&](unsigned id) {
+      for (unsigned p : inNeigh[id])
+        if (!inGroup.contains(p))
+          combinedIn.push_back(p);
+      for (unsigned c : outNeigh[id])
+        if (!inGroup.contains(c))
+          combinedOut.push_back(c);
+    };
+    collectInto(dest);
+    for (unsigned s : sources)
+      collectInto(s);
+    sortUnique(combinedIn);
+    sortUnique(combinedOut);
+
+    for (unsigned p : combinedIn)
+      replaceGroupWithDest(outNeigh[p], inGroup, dest);
+    for (unsigned c : combinedOut)
+      replaceGroupWithDest(inNeigh[c], inGroup, dest);
+
+    inNeigh[dest] = std::move(combinedIn);
+    outNeigh[dest] = std::move(combinedOut);
+    for (unsigned s : sources) {
+      inNeigh[s].clear();
+      outNeigh[s].clear();
+    }
+
+    if (hasForbidden) {
+      llvm::SmallVector<unsigned, 2> combinedForb;
+      auto collectForb = [&](unsigned id) {
+        for (unsigned f : forbidden[id])
+          if (!inGroup.contains(f))
+            combinedForb.push_back(f);
+      };
+      collectForb(dest);
+      for (unsigned s : sources)
+        collectForb(s);
+      sortUnique(combinedForb);
+      for (unsigned f : combinedForb)
+        replaceGroupWithDest(forbidden[f], inGroup, dest);
+      forbidden[dest] = std::move(combinedForb);
+      for (unsigned s : sources)
+        forbidden[s].clear();
+    }
+
+    levelsValid = false;
+  }
+
+  bool performMergesIfPossible(
+      ArrayRef<llvm::SmallVector<unsigned, 4>> mergesToConsider) {
+    bool madeAny = false;
+    for (const auto &req : mergesToConsider) {
+      if (req.size() < 2)
+        continue;
+      bool allAlive = llvm::all_of(req, [&](unsigned id) {
+        return alive[id] && !excluded[id];
+      });
+      if (!allAlive || hasForbiddenMerge(req))
+        continue;
+      if (!mergeIsAcyclicSet(req))
+        continue;
+      mergeGroups(req.front(), ArrayRef<unsigned>(req).drop_front());
+      madeAny = true;
+    }
+    return madeAny;
+  }
+
+  llvm::SmallVector<unsigned> findSmallParts(unsigned cutoff) const {
+    llvm::SmallVector<unsigned> result;
+    for (unsigned id = 0; id < numRealNodes; ++id)
+      if (alive[id] && !excluded[id] && members[id].size() < cutoff)
+        result.push_back(id);
+    return result;
+  }
+
+  // Stage 1: Exact MFFC coarsening in one reverse-topological pass O(V + E).
+  void coarsenWithMFFCs() {
+    std::vector<unsigned> mffc(numTotalNodes);
+    std::iota(mffc.begin(), mffc.end(), 0);
+    std::vector<llvm::SmallVector<unsigned, 4>> mffcMembers(numTotalNodes);
+
+    for (unsigned idx = numRealNodes; idx-- > 0;) {
+      unsigned chosen = idx;
+      if (!outNeigh[idx].empty()) {
+        unsigned first = mffc[outNeigh[idx].front()];
+        bool same = !excluded[first];
+        for (unsigned v : outNeigh[idx]) {
+          if (excluded[v] || mffc[v] != first) {
+            same = false;
+            break;
+          }
+        }
+        if (same && hasForbidden) {
+          for (unsigned mem : mffcMembers[first]) {
+            if (isForbiddenPair(idx, mem)) {
+              same = false;
+              break;
+            }
+          }
+        }
+        if (same)
+          chosen = first;
+      }
+      mffc[idx] = chosen;
+      mffcMembers[chosen].push_back(idx);
+    }
+
+    // Apply initial MFFC assignments as contracted graph.
+    std::vector<llvm::SmallVector<unsigned, 4>> newIn(numTotalNodes);
+    std::vector<llvm::SmallVector<unsigned, 4>> newOut(numTotalNodes);
+    for (unsigned i = 0; i < numRealNodes; ++i) {
+      idToMergeId[i] = mffc[i];
+      alive[i] = (mffc[i] == i) ? 1 : 0;
+      members[i] = std::move(mffcMembers[i]);
+    }
+    for (unsigned u = 0; u < numTotalNodes; ++u) {
+      unsigned mu = idToMergeId[u];
+      for (unsigned v : outNeigh[u]) {
+        unsigned mv = idToMergeId[v];
+        if (mu != mv) {
+          newOut[mu].push_back(mv);
+          newIn[mv].push_back(mu);
+        }
+      }
+    }
+    for (unsigned i = 0; i < numTotalNodes; ++i) {
+      sortUnique(newIn[i]);
+      sortUnique(newOut[i]);
+    }
+    inNeigh = std::move(newIn);
+    outNeigh = std::move(newOut);
+
+    if (hasForbidden) {
+      std::vector<llvm::SmallVector<unsigned, 2>> newForb(numTotalNodes);
+      for (unsigned u = 0; u < numTotalNodes; ++u) {
+        unsigned mu = idToMergeId[u];
+        for (unsigned v : forbidden[u]) {
+          unsigned mv = idToMergeId[v];
+          if (mu != mv)
+            newForb[mu].push_back(mv);
+        }
+      }
+      for (unsigned i = 0; i < numTotalNodes; ++i)
+        sortUnique(newForb[i]);
+      forbidden = std::move(newForb);
+    }
+    levelsValid = false;
+  }
+
+  // Stage 2: Merge single-input small partitions into their sole parent.
+  void mergeSingleInputPartsIntoParents(unsigned smallPartCutoff) {
+    while (true) {
+      auto smallParts = findSmallParts(smallPartCutoff);
+      llvm::SmallVector<unsigned> singleInputIDs;
+      llvm::DenseSet<unsigned> singleInputParents;
+      for (unsigned id : smallParts) {
+        if (inNeigh[id].size() == 1) {
+          singleInputIDs.push_back(id);
+          singleInputParents.insert(inNeigh[id].front());
+        }
+      }
+      bool mergedAny = false;
+      for (unsigned childID : singleInputIDs) {
+        if (singleInputParents.contains(childID))
+          continue;
+        unsigned parentID = inNeigh[childID].front();
+        if (!alive[parentID] || excluded[parentID] ||
+            isForbiddenPair(parentID, childID))
+          continue;
+        mergeGroups(parentID, {childID});
+        mergedAny = true;
+      }
+      if (!mergedAny)
+        break;
+    }
+  }
+
+  // Stage 3: Merge small siblings that share the exact same input set.
+  void mergeSmallSiblings(unsigned smallPartCutoff) {
+    while (true) {
+      auto smallParts = findSmallParts(smallPartCutoff);
+      std::map<llvm::SmallVector<unsigned, 4>, llvm::SmallVector<unsigned, 4>>
+          inputsToSiblings;
+      for (unsigned id : smallParts)
+        inputsToSiblings[inNeigh[id]].push_back(id);
+
+      llvm::SmallVector<llvm::SmallVector<unsigned, 4>> mergesToConsider;
+      for (auto &[inputs, sibs] : inputsToSiblings) {
+        if (sibs.size() > 1)
+          mergesToConsider.push_back(std::move(sibs));
+      }
+      if (!performMergesIfPossible(mergesToConsider))
+        break;
+    }
+  }
+
+  // Stages 4 & 6: Merge small parts with highest input-overlap acyclic sibling.
+  void mergeSmallParts(unsigned smallPartCutoff, double mergeThreshold) {
+    while (true) {
+      recomputeLevels();
+      auto smallParts = findSmallParts(smallPartCutoff);
+      llvm::SmallVector<llvm::SmallVector<unsigned, 4>> mergesToConsider;
+      llvm::SmallVector<unsigned, 16> siblings;
+      llvm::SmallVector<std::pair<double, unsigned>, 16> scored;
+
+      for (unsigned id : smallParts) {
+        if (inNeigh[id].empty())
+          continue;
+        const double numInputs = static_cast<double>(inNeigh[id].size());
+        siblings.clear();
+        for (unsigned p : inNeigh[id])
+          for (unsigned sib : outNeigh[p])
+            if (sib < id && alive[sib] && !excluded[sib])
+              siblings.push_back(sib);
+        sortUnique(siblings);
+
+        scored.clear();
+        for (unsigned sibID : siblings) {
+          unsigned shared = countIntersectionSorted(inNeigh[sibID], inNeigh[id]);
+          double score = static_cast<double>(shared) / numInputs;
+          if (score >= mergeThreshold)
+            scored.emplace_back(score, sibID);
+        }
+        llvm::sort(scored, [](const auto &a, const auto &b) {
+          if (a.first != b.first)
+            return a.first > b.first;
+          return a.second < b.second;
+        });
+
+        for (auto [score, sibID] : scored) {
+          if (!isForbiddenPair(sibID, id) && mergeIsAcyclicPair(sibID, id)) {
+            mergesToConsider.push_back({sibID, id});
+            break;
+          }
+        }
+      }
+
+      if (!performMergesIfPossible(mergesToConsider))
+        break;
+    }
+  }
+
+  // Stage 5: Merge remaining small parts downward into the child that removes
+  // the most edges while preserving acyclicity.
+  void mergeSmallPartsDown(unsigned smallPartCutoff) {
+    while (true) {
+      recomputeLevels();
+      auto smallParts = findSmallParts(smallPartCutoff);
+      llvm::SmallVector<llvm::SmallVector<unsigned, 4>> mergesToConsider;
+
+      for (unsigned id : smallParts) {
+        bool found = false;
+        int bestRemoved = 0;
+        unsigned bestChild = 0;
+        for (unsigned childID : outNeigh[id]) {
+          if (!alive[childID] || excluded[childID] ||
+              isForbiddenPair(id, childID))
+            continue;
+          // id -> childID is a direct edge in a DAG, so childID cannot reach id;
+          // only an indirect path id -> ... -> childID would create a cycle.
+          if (extPathExistsSingle(id, childID))
+            continue;
+          int removed = numEdgesRemovedByMerge(id, childID);
+          if (!found || removed > bestRemoved ||
+              (removed == bestRemoved && childID > bestChild)) {
+            found = true;
+            bestRemoved = removed;
+            bestChild = childID;
+          }
+        }
+        if (found)
+          mergesToConsider.push_back({id, bestChild});
+      }
+
+      if (!performMergesIfPossible(mergesToConsider))
+        break;
+    }
+  }
+};
+
+static void splitRunEssent(ArrayRef<Operation *> run, Operation *end,
+                           llvm::DenseSet<Operation *> &cuts,
+                           unsigned smallPartCutoff) {
+  if (run.size() < 2)
+    return;
+  latchPolledInputs(run);
+
+  llvm::SmallVector<Operation *> constOps;
+  llvm::SmallVector<Operation *> realOps;
+  realOps.reserve(run.size());
+  for (Operation *op : run) {
+    if (isa<pyc::ConstantOp>(op))
+      constOps.push_back(op);
+    else
+      realOps.push_back(op);
+  }
+  if (realOps.size() < 2)
+    return;
+
+  llvm::DenseMap<Operation *, unsigned> opToNode;
+  opToNode.reserve(realOps.size());
+  for (auto [i, op] : llvm::enumerate(realOps))
+    opToNode[op] = static_cast<unsigned>(i);
+
+  EssentAcyclicPartitioner partitioner(realOps, opToNode);
+  partitioner.partition(smallPartCutoff);
+  auto topoParts = partitioner.topoSortPartitions();
+
+  for (Operation *c : constOps)
+    c->moveBefore(end);
+
+  size_t placed = 0;
+  for (unsigned partId : topoParts) {
+    auto &mems = partitioner.getMembers(partId);
+    llvm::sort(mems);
+    for (auto [i, opIdx] : llvm::enumerate(mems)) {
+      Operation *op = realOps[opIdx];
+      op->moveBefore(end);
+      if (i == 0)
+        cuts.insert(op);
+      ++placed;
+    }
+  }
+  assert(placed == realOps.size() &&
+         "ESSENT partitioning must cover every real op exactly once");
+}
+
+static llvm::DenseSet<Operation *> splitRuns(Block &block, bool useEssent,
+                                             unsigned smallPartCutoff) {
   llvm::DenseSet<Operation *> cuts;
   llvm::SmallVector<Operation *> run;
   for (Operation &op : llvm::make_early_inc_range(block)) {
@@ -267,7 +973,10 @@ static llvm::DenseSet<Operation *> splitRuns(Block &block) {
       run.push_back(&op);
       continue;
     }
-    splitRun(run, &op, cuts);
+    if (useEssent)
+      splitRunEssent(run, &op, cuts, smallPartCutoff);
+    else
+      splitRun(run, &op, cuts);
     run.clear();
   }
   return cuts;
@@ -276,13 +985,38 @@ static llvm::DenseSet<Operation *> splitRuns(Block &block) {
 struct FuseCombPass : public PassWrapper<FuseCombPass, OperationPass<func::FuncOp>> {
   MLIR_DEFINE_EXPLICIT_INTERNAL_INLINE_TYPE_ID(FuseCombPass)
 
+  FuseCombPass() = default;
+  FuseCombPass(const FuseCombPass &other) : PassWrapper(other) {}
+  FuseCombPass(std::string partitionMode, unsigned smallPartCutoff) {
+    partitionModeOption = std::move(partitionMode);
+    smallPartCutoffOption = smallPartCutoff;
+  }
+
   StringRef getArgument() const override { return "pyc-fuse-comb"; }
   StringRef getDescription() const override {
     return "Fuse consecutive pyc combinational ops into codegen-friendly pyc.comb regions";
   }
 
+  Option<std::string> partitionModeOption{
+      *this, "partition-mode",
+      llvm::cl::desc("Comb run partitioning mode: signature | essent"),
+      llvm::cl::init("signature")};
+  Option<unsigned> smallPartCutoffOption{
+      *this, "small-part-cutoff",
+      llvm::cl::desc("ESSENT small partition cutoff size"),
+      llvm::cl::init(20)};
+
   void runOnOperation() override {
     func::FuncOp f = getOperation();
+    bool useEssent = false;
+    if (partitionModeOption == "essent") {
+      useEssent = true;
+    } else if (partitionModeOption != "signature") {
+      f.emitError("invalid pyc-fuse-comb partition-mode '")
+          << partitionModeOption << "' (expected 'signature' or 'essent')";
+      signalPassFailure();
+      return;
+    }
     if (auto structural = f->getAttrOfType<StringAttr>("pyc.emit.structural")) {
       llvm::StringRef v = structural.getValue();
       if (v.equals_insensitive("true") || v == "1")
@@ -291,7 +1025,7 @@ struct FuseCombPass : public PassWrapper<FuseCombPass, OperationPass<func::FuncO
     for (Block &b : f.getBody()) {
       detachObservationAttrs(b);
       hoistSources(b);
-      fuseBlock(b, splitRuns(b));
+      fuseBlock(b, splitRuns(b, useEssent, smallPartCutoffOption));
     }
   }
 
@@ -490,7 +1224,11 @@ struct FuseCombPass : public PassWrapper<FuseCombPass, OperationPass<func::FuncO
 
 } // namespace
 
-std::unique_ptr<mlir::Pass> createFuseCombPass() { return std::make_unique<FuseCombPass>(); }
+std::unique_ptr<mlir::Pass> createFuseCombPass(std::string partitionMode,
+                                               unsigned smallPartCutoff) {
+  return std::make_unique<FuseCombPass>(std::move(partitionMode),
+                                        smallPartCutoff);
+}
 
 static PassRegistration<FuseCombPass> pass;
 

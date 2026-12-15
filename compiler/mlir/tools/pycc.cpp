@@ -274,6 +274,16 @@ static llvm::cl::opt<std::string> emitStructuralMode(
     llvm::cl::desc("Structural emission policy for comb fusion: auto|on|off"),
     llvm::cl::init("auto"));
 
+static llvm::cl::opt<std::string> fuseCombPartitionMode(
+    "fuse-comb-partition",
+    llvm::cl::desc("Comb run partitioning mode in pyc-fuse-comb: signature|essent"),
+    llvm::cl::init("signature"));
+
+static llvm::cl::opt<unsigned> fuseCombSmallPartCutoff(
+    "fuse-comb-cutoff",
+    llvm::cl::desc("Small partition size cutoff for ESSENT partitioning in pyc-fuse-comb"),
+    llvm::cl::init(20));
+
 static llvm::cl::opt<bool> clFlatten(
     "flatten",
     llvm::cl::desc("Flatten all module hierarchy: inline all pyc.instance ops into a single module"),
@@ -2444,7 +2454,8 @@ int main(int argc, char **argv) {
     pm.addNestedPass<func::FuncOp>(pyc::createSelectFoldPass());
     pm.addNestedPass<func::FuncOp>(pyc::createEliminateDeadStatePass());
     pm.addPass(std::make_unique<CanonicalizeWorklistPass>());
-    pm.addNestedPass<func::FuncOp>(pyc::createFuseCombPass());
+    pm.addNestedPass<func::FuncOp>(
+        pyc::createFuseCombPass(fuseCombPartitionMode, fuseCombSmallPartCutoff));
   }
   pm.addPass(std::make_unique<CanonicalizeWorklistPass>());
   pm.addPass(createCSEPass());
