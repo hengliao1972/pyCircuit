@@ -18,6 +18,8 @@ FIXTURES = (
     ("state_retime_codegen.mlir", "state_retime_model.cpp"),
     # Named stages become lazy tap probes (DelayLoop::TapView registration).
     ("state_loop_probe.mlir", "state_delay_tap_model.cpp"),
+    # State wired through pyc.wire/pyc.assign must stay a dependency.
+    ("state_wire_control.mlir", "state_wire_control_model.cpp"),
 )
 
 
