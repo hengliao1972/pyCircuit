@@ -1446,6 +1446,15 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
         continue;
       for (Value operand : def->getOperands())
         work.push_back(operand);
+      // pyc.wire has no operands; follow its pyc.assign driver.
+      if (isa<pyc::WireOp>(def)) {
+        for (OpOperand &use : v.getUses()) {
+          if (use.getOperandNumber() != 0)
+            continue;
+          if (auto assign = dyn_cast<pyc::AssignOp>(use.getOwner()))
+            work.push_back(assign.getSrc());
+        }
+      }
     }
     return false;
   };
