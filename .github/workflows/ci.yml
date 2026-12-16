@@ -94,6 +94,9 @@ jobs:
           python flows/tools/test_cpp_pch_headers.py
           python flows/tools/test_cpp_pch_cache.py
 
+      - name: Test two-stage PGO build support
+        run: python flows/tools/test_build_cpp_manifest_pgo.py
+
   build-linux:
     name: "G0: Build Toolchain (Linux)"
     runs-on: ubuntu-24.04
