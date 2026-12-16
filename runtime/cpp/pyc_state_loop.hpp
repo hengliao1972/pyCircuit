@@ -110,12 +110,23 @@ public:
     const bool r = rst_->toBool();
     const bool e = en_->toBool();
     const bool go = r | e;
+    // Base pointers hoisted out of the walk (same shape as commit()).
+    const std::uint64_t *const *const d = d_.data();
+    const std::uint64_t *const *const init = init_.data();
+    const unsigned *const words = words_.data();
+    const std::size_t *const laneOff = laneOff_.data();
+    char *const pending = pending_.data();
+    std::uint64_t *const store = qStore_.data();
     for (std::size_t i = 0; i < n; ++i) {
-      pending_[i] = static_cast<char>(go);
-      const std::uint64_t *src = r ? init_[i] : d_[i];
-      std::uint64_t *next = qStore_.data() + laneOff_[i];
-      for (unsigned w = 0; w < words_[i]; ++w)
-        next[w] = src[w];
+      pending[i] = static_cast<char>(go);
+      const std::uint64_t *src = r ? init[i] : d[i];
+      std::uint64_t *next = store + laneOff[i];
+      if (words[i] == 1) {
+        next[0] = src[0];
+      } else {
+        for (unsigned w = 0; w < words[i]; ++w)
+          next[w] = src[w];
+      }
     }
   }
 

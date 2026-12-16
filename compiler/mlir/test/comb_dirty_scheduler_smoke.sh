@@ -174,13 +174,56 @@ int main() {
   dut.tick_sample();
   dut.tick_commit();
   dut.eval();
-  return dut.reg_data.word(0) == 8 ? 0 : 2;
+  if (dut.reg_data.word(0) != 8)
+    return 2;
+  // A tick_sample() repeated at the same clock level keeps the write the
+  // first one staged: the edge commits exactly once.
+  auto step = [&](int level) {
+    dut.clk = pyc::cpp::Wire<1>(level);
+    dut.eval();
+    dut.tick_sample();
+    dut.tick_commit();
+    dut.eval();
+  };
+  step(0);
+  dut.valid = pyc::cpp::Wire<1>(1);
+  dut.addr = pyc::cpp::Wire<2>(1);
+  dut.strb = pyc::cpp::Wire<1>(1);
+  dut.strb8 = pyc::cpp::Wire<8>(0xFF);
+  dut.data = pyc::cpp::Wire<8>(0x5A);
+  dut.data64 = pyc::cpp::Wire<64>(0x1234);
+  dut.clk = pyc::cpp::Wire<1>(1);
+  dut.eval();
+  dut.tick_sample();
+  dut.tick_sample();
+  dut.tick_commit();
+  dut.eval();
+  dut.addr = pyc::cpp::Wire<2>(0);
+  dut.eval();
+  dut.addr = pyc::cpp::Wire<2>(1);
+  dut.eval();
+  if (dut.byte_data.word(0) != 0x1235)  // memory data plus the output offset
+    return 3;
+  // The next edge writes nothing (strobe 0), so the read returns what the
+  // repeated-sample edge committed.
+  dut.strb = pyc::cpp::Wire<1>(0);
+  dut.strb8 = pyc::cpp::Wire<8>(0);
+  step(0);
+  step(1);
+  return dut.sync_data.word(0) == 0x5B ? 0 : 4;
 }
 CPP
 "${CXX}" -std=c++17 -O0 \
   -I"${primitive_dir}" -I"${ROOT}/.pycircuit_out/toolchain/install/include" \
   "${primitive_dir}/driver.cpp" -o "${OUT}/run_primitives"
 "${OUT}/run_primitives"
+# Only inputs that can change keep a tick snapshot: the fast clock is covered
+# by the module edge check, one guard per clocked primitive.
+test "$(grep -c 'if (_pyc_tick_edge | !' "${primitive_cpp}")" -eq 6
+if grep -q '_tick_input_[0-9]* != pyc_constant_' "${primitive_cpp}"; then
+  echo "fail: constant tick input still polled" >&2
+  exit 1
+fi
 
 if grep -R -E '_pyc_sim_stats|PYC_SIM_STATS|PYC_SIM_TIMING|dump_sim_stats' \
     "${OUT}" --include='*.cpp'; then

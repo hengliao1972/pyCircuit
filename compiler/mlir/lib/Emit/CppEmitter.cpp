@@ -2590,11 +2590,25 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       stages = st.getValue().getZExtValue();
     os << "  pyc::cpp::pycCdcSync<" << w << ", " << stages << "> " << nt.get(s.getOut()) << "_inst;\n";
   }
+  // Tick inputs that need a snapshot. A constant never changes and the fast
+  // clock is covered by the module edge check, so neither is cached.
+  auto isFastClockInput = [&](Value operand) {
+    return fastEdge && nt.get(operand) == fastClkName;
+  };
+  auto tickSnapshotInputs = [&](OperandRange operands) {
+    llvm::SmallVector<unsigned> inputs;
+    for (auto [index, operand] : llvm::enumerate(operands))
+      if (!isa_and_nonnull<pyc::ConstantOp, arith::ConstantOp>(
+              operand.getDefiningOp()) &&
+          !isFastClockInput(operand))
+        inputs.push_back(index);
+    return inputs;
+  };
   auto emitTickSnapshotDecls = [&](llvm::StringRef key,
                                    OperandRange operands) {
     os << "  bool " << key << "_tick_inputs_valid = false;\n";
-    for (auto [index, operand] : llvm::enumerate(operands))
-      os << "  " << cppType(operand.getType()) << " " << key
+    for (unsigned index : tickSnapshotInputs(operands))
+      os << "  " << cppType(operands[index].getType()) << " " << key
          << "_tick_input_" << index << "{};\n";
   };
   os << "\n  // State-source snapshots used by dirty tick.\n";
@@ -4527,20 +4541,47 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   auto emitStateTickCompute =
       [&](llvm::StringRef key, OperandRange operands, llvm::StringRef indent,
           auto &&emitCall) {
+        llvm::SmallVector<unsigned> inputs = tickSnapshotInputs(operands);
         std::string dirty = "_pyc_tick_dirty_" + key.str();
-        os << indent << "bool " << dirty << " = !" << key
-           << "_tick_inputs_valid;\n";
-        for (auto [index, operand] : llvm::enumerate(operands)) {
-          os << indent << "if (" << key << "_tick_input_" << index << " != "
-             << nt.get(operand) << ") {\n";
-          os << indent << "  " << key << "_tick_input_" << index << " = "
-             << nt.get(operand) << ";\n";
-          os << indent << "  " << dirty << " = true;\n";
+        auto emitPolls = [&](llvm::StringRef ind, const std::string &start) {
+          os << ind << "bool " << dirty << " = " << start << ";\n";
+          for (unsigned index : inputs) {
+            std::string input = nt.get(operands[index]);
+            os << ind << "if (" << key << "_tick_input_" << index
+               << " != " << input << ") {\n";
+            os << ind << "  " << key << "_tick_input_" << index << " = "
+               << input << ";\n";
+            os << ind << "  " << dirty << " = true;\n";
+            os << ind << "}\n";
+          }
+        };
+        if (!llvm::any_of(operands, isFastClockInput)) {
+          emitPolls(indent, "!" + key.str() + "_tick_inputs_valid");
+          os << indent << key << "_tick_inputs_valid = true;\n";
+          os << indent << "if (" << dirty << ") {\n";
+          emitCall((indent + "  ").str());
           os << indent << "}\n";
+          return;
         }
-        os << indent << key << "_tick_inputs_valid = true;\n";
-        os << indent << "if (" << dirty << ") {\n";
+        // The module edge check already saw the clock change, so on an edge
+        // the call is due regardless: only refresh the snapshots.
+        os << indent << "if (_pyc_tick_edge | !" << key
+           << "_tick_inputs_valid) {\n";
+        for (unsigned index : inputs)
+          os << indent << "  " << key << "_tick_input_" << index << " = "
+             << nt.get(operands[index]) << ";\n";
+        os << indent << "  " << key << "_tick_inputs_valid = true;\n";
         emitCall((indent + "  ").str());
+        os << indent << "}";
+        if (inputs.empty()) {
+          os << "\n";
+          return;
+        }
+        os << " else {\n";
+        emitPolls((indent + "  ").str(), "false");
+        os << indent << "  if (" << dirty << ") {\n";
+        emitCall((indent + "    ").str());
+        os << indent << "  }\n";
         os << indent << "}\n";
       };
 
@@ -4598,6 +4639,15 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     }
   }
 
+  auto usesTickEdge = [&](const auto &ops) {
+    for (auto op : ops)
+      if (llvm::any_of(op->getOperands(), isFastClockInput))
+        return true;
+    return false;
+  };
+  const bool tickEdgeUsed = usesTickEdge(fifos) || usesTickEdge(asyncMemNMs) ||
+                            usesTickEdge(syncMemNMs) ||
+                            usesTickEdge(asyncFifos) || usesTickEdge(cdcSyncs);
   os << "  void tick_sample() {\n";
   if (!instInfos.empty()) {
     if (parallelInstances) {
@@ -4670,10 +4720,14 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     // commit only keeps clkPrev; it does not sample next-state again.
     if (!fusedRegLoopIds.empty())
       os << "    bool _pyc_fused_rise = false;\n";
+    if (tickEdgeUsed)
+      os << "    bool _pyc_tick_edge = false;\n";
     os << "    {\n";
     os << "      bool _pyc_now = " << fastClkName << ".toBool();\n";
     os << "      bool _pyc_rise = !_pyc_clk_prev && _pyc_now;\n";
     os << "      bool _pyc_fall = _pyc_clk_prev && !_pyc_now;\n";
+    if (tickEdgeUsed)
+      os << "      _pyc_tick_edge = _pyc_rise | _pyc_fall;\n";
     os << "      _pyc_clk_prev = _pyc_now;\n";
     os << "      if (_pyc_rise) {\n";
     if (!fusedRegLoopIds.empty())
