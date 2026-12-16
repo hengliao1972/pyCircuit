@@ -56,8 +56,8 @@ inline void xor_fold(const Wire<Width> &w, std::uint64_t &acc) {
 }
 
 template <unsigned Width>
-inline std::size_t wire_bytes() {
-  return Wire<Width>::kWords * sizeof(std::uint64_t);
+constexpr std::size_t wire_bytes() {
+  return sizeof(Wire<Width>);
 }
 
 } // namespace detail
@@ -65,19 +65,20 @@ inline std::size_t wire_bytes() {
 template <unsigned... Widths>
 class InputFingerprint {
 public:
-  static constexpr std::size_t kTotalWords = ((Wire<Widths>::kWords + ... + 0));
+  static constexpr std::size_t kTotalBytes = ((detail::wire_bytes<Widths>() + ... + 0));
 
   explicit InputFingerprint(const Wire<Widths> &...wires)
-      : ptrs_{wires.data()...}, sizes_{Wire<Widths>::kWords...} {
+      : ptrs_{reinterpret_cast<const std::uint8_t *>(wires.data())...},
+        sizes_{static_cast<unsigned>(detail::wire_bytes<Widths>())...} {
     do_capture();
   }
 
   bool changed() const {
     std::uint64_t h = 0;
     std::size_t idx = 0;
-    auto fold = [&](const std::uint64_t *p, unsigned nw) {
-      for (unsigned i = 0; i < nw; i++)
-        h ^= p[i] * (0x9E3779B97F4A7C15ULL + idx++);
+    auto fold = [&](const std::uint8_t *p, unsigned nb) {
+      for (unsigned i = 0; i < nb; i++)
+        h ^= static_cast<std::uint64_t>(p[i]) * (0x9E3779B97F4A7C15ULL + idx++);
     };
     for (unsigned k = 0; k < sizeof...(Widths); k++)
       fold(ptrs_[k], sizes_[k]);
@@ -88,7 +89,7 @@ public:
     idx = 0;
     for (unsigned k = 0; k < sizeof...(Widths); k++) {
       if (std::memcmp(ptrs_[k], &snapshot_[idx],
-                      sizes_[k] * sizeof(std::uint64_t)) != 0)
+                      sizes_[k]) != 0)
         return true;
       idx += sizes_[k];
     }
@@ -109,18 +110,17 @@ private:
     std::size_t idx = 0;
     std::size_t fold_idx = 0;
     for (unsigned k = 0; k < sizeof...(Widths); k++) {
-      for (unsigned i = 0; i < sizes_[k]; i++) {
-        snapshot_[idx] = ptrs_[k][i];
-        hash_ ^= ptrs_[k][i] * (0x9E3779B97F4A7C15ULL + fold_idx++);
-        idx++;
-      }
+      std::memcpy(&snapshot_[idx], ptrs_[k], sizes_[k]);
+      for (unsigned i = 0; i < sizes_[k]; i++)
+        hash_ ^= static_cast<std::uint64_t>(ptrs_[k][i]) * (0x9E3779B97F4A7C15ULL + fold_idx++);
+      idx += sizes_[k];
     }
   }
 
-  const std::uint64_t *ptrs_[sizeof...(Widths)];
+  const std::uint8_t *ptrs_[sizeof...(Widths)];
   unsigned sizes_[sizeof...(Widths)];
   std::uint64_t hash_ = 0;
-  std::uint64_t snapshot_[kTotalWords]{};
+  std::uint8_t snapshot_[kTotalBytes]{};
 };
 
 // ---------------------------------------------------------------------------

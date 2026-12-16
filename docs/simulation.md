@@ -37,16 +37,17 @@ pyCircuit 的 C++ 仿真引擎采用 **静态编译-直接执行 (Compiled-Code 
 ```cpp
 template <unsigned Width>
 class Bits {
-    static constexpr unsigned kWords = (Width + 63) / 64;
-    std::array<uint64_t, kWords> words_{};
+    using word_type = /* 容纳 Width 位的最小整数类型 */;
+    static constexpr unsigned kWords = (Width + sizeof(word_type) * 8 - 1) / (sizeof(word_type) * 8);
+    std::array<word_type, kWords> words_{};
 };
 template <unsigned Width>
 using Wire = Bits<Width>;
 ```
 
-- 存储以 64-bit word 为单元，小端序（word[0] = bits[63:0]）
-- 所有运算符（`+`, `-`, `*`, `&`, `|`, `^`, `~`, 比较等）直接在 word 数组上操作
-- 宽度 ≤ 64 bit 的信号仅占 1 个 word，零额外开销
+- 存储元素是能容纳 Width 位的最小整数类型（`uint8_t` / `uint16_t` / `uint32_t` / `uint64_t`），小端序逐元素排列（word[0] 为低位）
+- 所有运算符（`+`, `-`, `*`, `&`, `|`, `^`, `~`, 比较等）在 word 数组上以 64 位计算，结果截断回存储类型
+- 宽度 ≤ 64 bit 的信号仅占 1 个存储元素（1 / 2 / 4 / 8 字节）
 - 宽度 > 64 bit 的信号（如 RegisterFile 的 640-bit rdata_bus）自动扩展为多 word
 
 ### 2.2 `pyc_reg<Width>` (pyc_primitives.hpp)

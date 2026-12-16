@@ -106,7 +106,7 @@ int runGroup(const char *name, unsigned lanes, RegLoop &loop, Wire<1> &clk,
         if (go) {
           const auto *q =
               reinterpret_cast<const Wire<W> *>(loop.lane_write_data(i));
-          const std::uint64_t *src =
+          const auto *src =
               rst.toBool() ? l[i].init.data() : l[i].d.data();
           for (unsigned w = 0; w < words; ++w)
             if (q->data()[w] != src[w]) {

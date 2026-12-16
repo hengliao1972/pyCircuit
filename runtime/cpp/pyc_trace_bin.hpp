@@ -335,15 +335,8 @@ private:
     if (!ptr || byte_count == 0 || word_count == 0)
       return {};
 
-    std::vector<std::uint64_t> words(word_count, 0);
-    std::memcpy(words.data(), ptr, static_cast<std::size_t>(word_count) * sizeof(std::uint64_t));
     std::vector<std::uint8_t> out(byte_count, 0);
-    for (std::uint32_t i = 0; i < byte_count; ++i) {
-      const std::uint32_t wi = i / 8u;
-      const std::uint32_t bi = i % 8u;
-      const std::uint64_t w = (wi < word_count) ? words[wi] : 0;
-      out[i] = static_cast<std::uint8_t>((w >> (8u * bi)) & 0xffu);
-    }
+    std::memcpy(out.data(), ptr, byte_count);
     applyTopBitsMask(out, width_bits);
     return out;
   }
