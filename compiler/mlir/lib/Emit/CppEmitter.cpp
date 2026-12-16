@@ -1861,12 +1861,9 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
           "C++ emitter cannot map schedule node to a supported execution or state-source unit");
   }
 
-  // Model-level eval gate: skip the whole body when no change-driven comb is
-  // pending and every input that can reach an evaluated node is unchanged.
-  // Only instance-free modules qualify, and no evaluated primitive may read a
-  // state output directly: such a read has no comb dirty mark, so the gate
-  // could skip the only recomputation it needs. Comb results are already
-  // current whenever the dirty set is empty, so the walk stops there.
+  // Model-level eval gate: skip eval() when no comb is dirty and no input
+  // that can reach an evaluated node changed. Primitives that read state
+  // outputs directly have no dirty mark, so such modules are excluded.
   auto readsStateDirectly = [&](Value root) {
     llvm::SmallVector<Value> work{root};
     llvm::DenseSet<Value> seen;
@@ -1879,7 +1876,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       Operation *producer = value.getDefiningOp();
       if (!producer || isa<pyc::CombOp>(producer))
         continue;
-      if (isa<pyc::RegOp, pyc::DelayLineOp, pyc::FifoOp, pyc::ByteMemOp,
+      if (isa<pyc::RegOp, pyc::DelayLineOp, pyc::FifoOp, pyc::AsyncMemNMOp,
               pyc::SyncMemNMOp, pyc::AsyncFifoOp, pyc::CdcSyncOp>(producer))
         return true;
       for (Value operand : producer->getOperands())
@@ -1894,22 +1891,14 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
           return true;
     return false;
   };
-  // Small comb counts do not amortize the fixed gate check over the skipped
-  // per-comb dispatch, so the gate is emitted only for dispatch-heavy modules.
-  bool evalGateOn = opts.evalGate && instances.empty() && combs.size() >= 16 &&
+  // Below this many combs the gate check costs more than the dispatch it skips.
+  bool evalGateOn = instances.empty() && combs.size() >= 16 &&
                     !readsStateDirectlyAny(fifos) &&
-                    !readsStateDirectlyAny(byteMems) &&
+                    !readsStateDirectlyAny(asyncMemNMs) &&
                     !readsStateDirectlyAny(syncMemNMs) &&
                     !readsStateDirectlyAny(asyncFifos) &&
                     !readsStateDirectlyAny(cdcSyncs);
   llvm::SmallVector<unsigned> evalGateArgs;
-  if (evalGateOn) {
-    ModuleOp gateModule = f->getParentOfType<ModuleOp>();
-    llvm::DenseMap<std::pair<Operation *, unsigned>, bool> gateMemo;
-    for (unsigned argIndex = 0; argIndex < f.getNumArguments(); ++argIndex)
-      if (!argumentIsClockOnly(f, argIndex, gateModule, gateMemo))
-        evalGateArgs.push_back(argIndex);
-  }
 
   // Change-driven inputs use producer activity; external boundaries are polled.
   if (!combs.empty()) {
@@ -1932,10 +1921,15 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   }
 
   if (evalGateOn) {
+    ModuleOp gateModule = f->getParentOfType<ModuleOp>();
+    llvm::DenseMap<std::pair<Operation *, unsigned>, bool> gateMemo;
     os << "  // Eval gate: inputs that can change evaluated results.\n";
-    for (unsigned argIndex : evalGateArgs)
-      os << "  " << cppType(f.getArgument(argIndex).getType())
-         << " _pyc_eval_gate_in_" << argIndex << "{};\n";
+    for (unsigned argIndex = 0; argIndex < f.getNumArguments(); ++argIndex)
+      if (!argumentIsClockOnly(f, argIndex, gateModule, gateMemo)) {
+        evalGateArgs.push_back(argIndex);
+        os << "  " << cppType(f.getArgument(argIndex).getType())
+           << " _pyc_eval_gate_in_" << argIndex << "{};\n";
+      }
     os << "  bool _pyc_eval_gate_valid = false;\n";
   }
 
@@ -4768,8 +4762,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     }
   }
 
-  // Connect return values to output ports.
-  auto ret = dyn_cast_or_null<func::ReturnOp>(f.getBody().front().getTerminator());
+  // Connect return values to output ports (reuses the outer `ret`).
   if (!ret)
     return f.emitError("missing return");
   for (auto [i, v] : llvm::enumerate(ret.getOperands())) {
