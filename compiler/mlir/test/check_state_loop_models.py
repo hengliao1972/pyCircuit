@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import re
 import tempfile
 from pathlib import Path
 
@@ -20,7 +21,44 @@ FIXTURES = (
     ("state_loop_probe.mlir", "state_delay_tap_model.cpp"),
     # State wired through pyc.wire/pyc.assign must stay a dependency.
     ("state_wire_control.mlir", "state_wire_control_model.cpp"),
+    # Fused commit walk: pending-only visits must keep every control shape
+    # (port/comb/constant enable, two resets, always-marked lane, two pending
+    # words, probe-bound lanes) identical to the per-object registers.
+    ("state_fused_pending.mlir", "state_fused_pending_model.cpp"),
+    # The same walk in a parent and in an instantiated child.
+    ("state_fused_pending_hier.mlir", "state_fused_pending_hier_model.cpp"),
 )
+
+
+def check_pending_walk(text: str, source: str) -> None:
+    """The fused walk visits a loop only when its pending bit is set, so every
+    lane mark published by a comb result must arm the same loop in the same
+    publish block, and every loop must own one pending bit."""
+    if "_pyc_fused_loops" not in text:
+        return
+    marks = re.findall(
+        r"_pyc_fused_pending\.data\(\) \+ (\d+)u, 0x([0-9a-f]+)ull", text)
+    loops = re.findall(r"_pyc_fused_loops\[(\d+)\] = ", text)
+    bits = [int(m, 16) for _, m in marks]
+    if len(bits) != len(loops) or any(m & (m - 1) for m in bits) or 0 in bits:
+        raise AssertionError(f"{source}: fused loops without a pending bit")
+    if "__builtin_ctzll" not in text:
+        raise AssertionError(f"{source}: pending walk is not bit-scanned")
+    block, depth = [], 0
+    for line in text.splitlines():
+        if not block and re.match(r"\s*if \(pyc_comb_\d+ != ", line):
+            block, depth = [line], 1
+            continue
+        if not block:
+            continue
+        block.append(line)
+        depth += line.count("{") - line.count("}")
+        if depth == 0:
+            if "_pyc_lane_marks_" in block and not any(
+                    "_pyc_fused_pending[" in b for b in block):
+                raise AssertionError(
+                    f"{source}: lane mark published without pending arm")
+            block = []
 
 
 def main() -> None:
@@ -41,6 +79,8 @@ def main() -> None:
                 looped = "RegLoop " in text or "DelayLoop " in text
                 if looped != (mode == "loop"):
                     raise AssertionError(f"{source} {mode}: loop lowering={looped}")
+                if mode == "loop":
+                    check_pending_walk(text, source)
                 i = text.find("if (_pyc_fused_rise)")
                 j = text.find("void tick_commit()")
                 if mode == "loop" and i >= 0 and j > i:

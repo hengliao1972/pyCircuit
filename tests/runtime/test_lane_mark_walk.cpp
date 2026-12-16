@@ -5,6 +5,8 @@
 #include <cstdint>
 #include <cstdio>
 #include <initializer_list>
+#include <array>
+#include <utility>
 #include <vector>
 
 #include "pyc_bits.hpp"
@@ -127,6 +129,44 @@ int main() {
     f.loop.direct_commit_marked(tail.data(), tail.size());
     check(f.q[128] == 0x5A5A && f.q[129] == 0xA5A5 && f.q[127] == 0,
           "tail-lane-only marks publish exactly the last two lanes");
+  }
+
+  // (5) visit bit: the generated walk hands the loop its pending word bit and
+  // clears it. A loop nobody probes leaves the bit clear; a loop with a bound
+  // lane re-arms it after every commit, and the first binding arms it.
+  {
+    struct Comb {
+      std::uint64_t words[4] = {};
+      void markWordUnchecked(unsigned w, std::uint64_t m) { words[w] |= m; }
+    } comb;
+    Fixture f;
+    std::vector<std::uint64_t> marks((kLanes + 63) / 64, 0);
+    const std::array<unsigned, kLanes + 1> offs{};
+    const std::pair<unsigned, std::uint64_t> entries[1] = {{0u, 1ull}};
+    std::uint64_t pending = 1ull;
+    f.loop.set_fused_commit(marks.data(), nullptr, 0, offs.data(), entries,
+                            3u, 0x3ull, &pending, 1ull);
+    pending = 0ull;  // the walk clears the bit before the visit
+    f.loop.fused_commit(comb);
+    check(f.q[0] == kSeed && f.q[kLanes - 1] == kSeed + kLanes - 1 &&
+              pending == 0,
+          "first visit commits every lane and leaves the bit clear");
+    f.d[0] = 0x4444;
+    marks[0] = 1;
+    pending = 0ull;
+    f.loop.fused_commit(comb);
+    check(f.q[0] == 0x4444 && f.q[1] == kSeed + 1 && pending == 0,
+          "marked visit publishes the marked lane only");
+    bool *flag = f.loop.lane_pending(0);
+    check(pending == 1ull, "first lane_pending() binding arms the bit");
+    for (unsigned edge = 0; edge < 4; ++edge) {
+      const bool go = (edge % 2) == 0;
+      f.en = Wire<1>(go ? 1u : 0u);
+      pending = 0ull;
+      f.loop.fused_commit(comb);
+      check(pending == 1ull && *flag == go,
+            "probe-bound loop re-arms its bit and keeps the flag current");
+    }
   }
 
   if (failures == 0) {

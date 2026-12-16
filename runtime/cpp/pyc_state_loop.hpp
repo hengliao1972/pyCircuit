@@ -297,12 +297,14 @@ public:
   };
 
   // Marks and always-list are generated members; the wake tables are constexpr
-  // rodata the generated registration points at once per loop.
+  // rodata the generated registration points at once per loop. `pending` is
+  // the walk word holding this loop's visit bit.
   void set_fused_commit(std::uint64_t *marks,
                         const std::pair<unsigned, std::uint64_t> *always,
                         unsigned alwaysCount, const unsigned *wakeOffsets,
                         const std::pair<unsigned, std::uint64_t> *wakeEntries,
-                        unsigned words, std::uint64_t valid) {
+                        unsigned words, std::uint64_t valid,
+                        std::uint64_t *pending, std::uint64_t pendingMask) {
     fusedMarks_ = marks;
     fusedAlways_ = always;
     fusedAlwaysCount_ = alwaysCount;
@@ -310,6 +312,8 @@ public:
     fusedWake_.entries = wakeEntries;
     fusedWake_.words = words;
     fusedWake_.valid = valid;
+    fusedPending_ = pending;
+    fusedPendingMask_ = pendingMask;
   }
 
   // One body for every fused loop in the generated tick table. A loop without
@@ -358,6 +362,10 @@ public:
       }
     }
     fusedStale_ = !go || r;
+    // Lanes a consumer bound via lane_pending() need the write-intent flags
+    // at every edge: re-arm the visit bit so the next edge visits again.
+    if (!pendingLanes_.empty())
+      *fusedPending_ |= fusedPendingMask_;
   }
 
 
@@ -373,6 +381,8 @@ public:
     if (!pendingSeen_[i]) {
       pendingSeen_[i] = 1;
       pendingLanes_.push_back(i);
+      if (fusedPending_ != nullptr)
+        *fusedPending_ |= fusedPendingMask_;
     }
     return reinterpret_cast<bool *>(&pending_[i]);
   }
@@ -402,6 +412,8 @@ private:
   unsigned fusedAlwaysCount_ = 0;
   FusedWake fusedWake_{};
   bool fusedStale_ = true;
+  std::uint64_t *fusedPending_ = nullptr;
+  std::uint64_t fusedPendingMask_ = 0;
 };
 
 // Width-erased DelayLoop: lanes of different widths share one loop (the
