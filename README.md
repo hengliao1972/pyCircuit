@@ -13,7 +13,7 @@
 pyCircuit is a Python-based hardware construction DSL that compiles Python
 modules to an MLIR hardware dialect and emits:
 
-- **C++ functional simulation** (module instances become SimObjects with `tick()` / `transfer()`)
+- **C++ functional simulation** (module instances become SimObjects with `tick_sample()` / `tick_commit()`)
 - **Verilog** (RTL integration + Verilator)
 
 pyc4.0 is a hard-break release focused on **ultra-large designs**, scalable DFX,
@@ -22,7 +22,7 @@ and strict IR legality gates.
 ## Key features (pyc4.0)
 
 - **Hierarchy-preserving `@module` boundaries** (1:1 with simulation objects)
-- **Two-phase cycle model**: `tick()` then `transfer()`
+- **Two-phase cycle model**: `tick_sample()` then `tick_commit()`
 - **Gate-first compiler**: static-hardware IR legality, comb-cycle checks, logic-depth propagation
 - **Structured interfaces** via `spec` (Bundle/Struct/Signature) with deterministic flattening
 - **Integrated `@testbench`** flow (device + TB compiled together)

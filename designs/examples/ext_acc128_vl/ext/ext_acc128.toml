@@ -1,0 +1,30 @@
+# Verilog-only registered ext module (128-bit); d -> q has a register in between.
+[module]
+name = "ext_acc128"
+
+[[ports]]
+name = "clk"
+dir = "clock"
+width = 1
+
+[[ports]]
+name = "rst"
+dir = "reset"
+width = 1
+
+[[ports]]
+name = "d"
+dir = "in"
+width = 128
+
+[[ports]]
+name = "q"
+dir = "out"
+width = 128
+
+[comb_cut]
+d = ["q"]
+
+[backends.verilog]
+top = "acc128"
+files = ["acc128.v"]
