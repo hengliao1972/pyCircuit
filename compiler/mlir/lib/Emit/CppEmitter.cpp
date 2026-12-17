@@ -1103,6 +1103,36 @@ static bool isDirtyDrivenInput(Value input) {
   return producer && isChangeScheduleNode(producer);
 }
 
+// Dispatch one run of guarded combs that share a dirty word (member indices
+// increasing along the emitted order): skip a clean word with one probe,
+// otherwise take the run's lowest set member bit until none is left. Bits at
+// or below the dispatched one are dropped for this visit, so each member runs
+// at most once per pass, exactly like one test per comb.
+static void emitCombRunDispatch(llvm::ArrayRef<unsigned> combIndices,
+                                llvm::StringRef indent,
+                                llvm::raw_ostream &os) {
+  const unsigned word = combIndices.front() / 64;
+  std::uint64_t mask = 0;
+  for (unsigned index : combIndices)
+    mask |= std::uint64_t{1} << (index % 64);
+  const std::string bits = "(_pyc_comb_dirty.word(" + std::to_string(word) +
+                           "u) & 0x" + llvm::utohexstr(mask) + "ull) & _pyc_rest";
+  os << indent << "if (!_pyc_comb_dirty.wordClean(" << word << "u)) {\n";
+  os << indent << "  std::uint64_t _pyc_rest = ~0ull;\n";
+  os << indent << "  for (std::uint64_t _pyc_bits = " << bits
+     << "; _pyc_bits != 0;\n";
+  os << indent << "       _pyc_bits = " << bits << ") {\n";
+  os << indent
+     << "    _pyc_rest = ~((std::uint64_t{2} << __builtin_ctzll(_pyc_bits)) - 1);\n";
+  os << indent << "    switch (__builtin_ctzll(_pyc_bits)) {\n";
+  for (unsigned index : combIndices)
+    os << indent << "    case " << index % 64 << ": eval_comb_" << index
+       << "(); break;\n";
+  os << indent << "    }\n";
+  os << indent << "  }\n";
+  os << indent << "}\n";
+}
+
 static bool hasDirtyPolledBoundaryInput(pyc::CombOp comb) {
   return llvm::any_of(comb.getInputs(), [](Value input) {
     return !isDirtyDrivenInput(input);
@@ -3255,8 +3285,8 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   // fixed-point iteration that alternates comb evaluation and primitive eval.
   //
   // Guard grouping: consecutive guarded combs that share one 64-bit dirty
-  // word are wrapped in a single wordClean(word) probe; when the whole word is
-  // clean one load+branch skips up to 64 per-comb checks.
+  // word form a run dispatched by emitCombRunDispatch: a wordClean(word)
+  // probe skips a clean word with one load+branch.
   // With a full topo order eval() interleaves prims itself and never calls
   // eval_comb_pass, so only emit it in the no-topo fallback case.
   if (!hasFullTopo) {
@@ -3274,18 +3304,11 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     os << "    for (unsigned _pyc_iter = 0; ; ++_pyc_iter) {\n";
   }
 
-  unsigned openGuardWord = ~0u;
-  auto closeGuardGroup = [&]() {
-    if (openGuardWord != ~0u) {
-      os << "    }\n";
-      openGuardWord = ~0u;
-    }
-  };
-
   // A wordClean group pays off only when it can skip checks for several
   // combs. In the per-comb dispatch most guarded combs are interleaved with
   // plain wire ops, so only runs of >= 2 consecutive same-word guarded combs
-  // are wrapped; a singleton group would add a load+branch on the hot path.
+  // with increasing indices are dispatched as a run; a singleton would add a
+  // load+branch on the hot path.
   llvm::SmallVector<int64_t> combGuardWordOf;
   combGuardWordOf.reserve(ordered.size());
   for (Operation *op : ordered) {
@@ -3295,17 +3318,18 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
         word = combIndex.lookup(comb.getOperation()) / 64;
     combGuardWordOf.push_back(word);
   }
-  llvm::SmallVector<bool> runMember(ordered.size(), false);
+  llvm::SmallVector<bool> runContinues(ordered.size(), false);
   for (unsigned i = 0; i + 1 < ordered.size(); ++i)
-    if (combGuardWordOf[i] >= 0 && combGuardWordOf[i] == combGuardWordOf[i + 1])
-      runMember[i] = runMember[i + 1] = true;
+    if (combGuardWordOf[i] >= 0 && combGuardWordOf[i] == combGuardWordOf[i + 1] &&
+        combIndex.lookup(ordered[i]) < combIndex.lookup(ordered[i + 1]))
+      runContinues[i] = true;
+
+  // The first member of a run emits the whole run; the rest only advance.
+  unsigned dispatchedUntil = 0;
 
   unsigned opIdx = 0;
   for (Operation *op : ordered) {
-    if (!runMember[opIdx])
-      closeGuardGroup();
     if (auto a = dyn_cast<pyc::AssignOp>(*op)) {
-      closeGuardGroup();
       if (getValueCppStorage(a.getDst()) != CppStorageKind::Alias)
         os << "    " << nt.get(a.getDst()) << " = " << nt.get(a.getSrc()) << ";\n";
       ++opIdx;
@@ -3314,24 +3338,23 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     if (auto comb = dyn_cast<pyc::CombOp>(*op)) {
       unsigned index = combIndex.lookup(comb.getOperation());
       if (!hasDirtyPolledBoundaryInput(comb)) {
-        if (runMember[opIdx]) {
-          unsigned guardWord = index / 64;
-          if (openGuardWord != guardWord) {
-            closeGuardGroup();
-            os << "    if (!_pyc_comb_dirty.wordClean(" << guardWord
-               << "u)) {\n";
-            openGuardWord = guardWord;
+        if (opIdx >= dispatchedUntil) {
+          if (runContinues[opIdx]) {
+            unsigned end = opIdx + 2;
+            while (runContinues[end - 1])
+              ++end;
+            llvm::SmallVector<unsigned> run;
+            for (unsigned k = opIdx; k < end; ++k)
+              run.push_back(combIndex.lookup(ordered[k]));
+            emitCombRunDispatch(run, "    ", os);
+            dispatchedUntil = end;
+          } else {
+            os << "    if (_pyc_comb_dirty.test(" << index << "u)) {\n";
+            os << "      eval_comb_" << index << "();\n";
+            os << "    }\n";
           }
-          os << "      if (_pyc_comb_dirty.test(" << index << "u)) {\n";
-          os << "        eval_comb_" << index << "();\n";
-          os << "      }\n";
-        } else {
-          os << "    if (_pyc_comb_dirty.test(" << index << "u)) {\n";
-          os << "      eval_comb_" << index << "();\n";
-          os << "    }\n";
         }
       } else {
-        closeGuardGroup();
         os << "    eval_comb_" << index << "();\n";
       }
       ++opIdx;
@@ -3381,7 +3404,6 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       // Plain wire computation must run every pass: it feeds outputs, polled
       // combs, and downstream combs regardless of dirty state, so it must
       // never sit inside a wordClean guard group.
-      closeGuardGroup();
       if (failed(emitCombAssign(*op, os, nt, /*ps=*/nullptr, &delayLoopLines)))
         return failure();
       ++opIdx;
@@ -3403,11 +3425,9 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       ++opIdx;
       continue;
     }
-    closeGuardGroup();
     ++opIdx;
     return op->emitError("unsupported op for C++ emission: ") << op->getName();
   }
-  closeGuardGroup();
   if (blockOrder) {
     os << "    if (_pyc_comb_dirty.empty()) break;\n";
     os << "    if (_pyc_iter >= " << (combs.size() + 2) << "u) {\n";
@@ -3934,51 +3954,44 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     emitPrimitiveOutputWake(outputs, indent, outputSnapshot);
   };
 
-  // Guard-group state for one emitted eval function: consecutive guarded
-  // combs sharing one 64-bit dirty word share a single wordClean probe.
-  struct CombGuardGroupState {
-    unsigned openGuardWord = ~0u;
-  };
-  auto closeCombGuardGroup = [&](CombGuardGroupState &state, llvm::StringRef indent) {
-    if (state.openGuardWord != ~0u) {
-      os << indent << "}\n";
-      state.openGuardWord = ~0u;
-    }
-  };
-
-  // A wordClean group pays off only when it can skip checks for several
-  // combs (see eval_comb_pass above). Runs are computed on the exact emitted
-  // sequence so a group never degenerates to a single member.
-  auto buildCombRunMember = [&](llvm::ArrayRef<Operation *> ops, unsigned begin,
-                                unsigned end) -> llvm::DenseMap<Operation *, bool> {
-    llvm::DenseMap<Operation *, bool> member;
-    llvm::SmallVector<int64_t> words(end - begin, -1);
-    for (unsigned i = begin; i < end; ++i) {
-      int64_t word = -1;
-      if (auto comb = dyn_cast<pyc::CombOp>(ops[i]))
-        if (!hasDirtyPolledBoundaryInput(comb))
-          word = combIndex.lookup(comb.getOperation()) / 64;
-      words[i - begin] = word;
-    }
-    for (unsigned i = 0; i + 1 < words.size(); ++i)
-      if (words[i] >= 0 && words[i] == words[i + 1]) {
-        member[ops[begin + i]] = true;
-        member[ops[begin + i + 1]] = true;
+  // Runs of guarded combs (see eval_comb_pass above) are computed on the exact
+  // emitted sequence so a run never degenerates to a single member: the first
+  // comb of a run maps to the comb indices of the whole run, every later
+  // member to an empty list because its run already dispatched it.
+  auto buildCombRuns = [&](llvm::ArrayRef<Operation *> ops, unsigned begin,
+                           unsigned end) -> llvm::DenseMap<Operation *, llvm::SmallVector<unsigned>> {
+    auto isRunComb = [&](Operation *op) {
+      auto comb = dyn_cast<pyc::CombOp>(*op);
+      return comb && !hasDirtyPolledBoundaryInput(comb);
+    };
+    llvm::DenseMap<Operation *, llvm::SmallVector<unsigned>> runs;
+    for (unsigned i = begin; i < end;) {
+      if (!isRunComb(ops[i])) {
+        ++i;
+        continue;
       }
-    return member;
+      unsigned j = i + 1;
+      while (j < end && isRunComb(ops[j]) &&
+             combIndex.lookup(ops[j]) / 64 == combIndex.lookup(ops[i]) / 64 &&
+             combIndex.lookup(ops[j]) > combIndex.lookup(ops[j - 1]))
+        ++j;
+      if (j - i >= 2) {
+        llvm::SmallVector<unsigned> indices;
+        for (unsigned k = i; k < j; ++k)
+          indices.push_back(combIndex.lookup(ops[k]));
+        runs[ops[i]] = std::move(indices);
+        for (unsigned k = i + 1; k < j; ++k)
+          runs[ops[k]] = {};
+      }
+      i = j;
+    }
+    return runs;
   };
 
   auto emitEvalNode =
       [&](Operation *op, llvm::StringRef indent, llvm::StringRef changedAnyVar = llvm::StringRef(),
-          CombGuardGroupState *guard = nullptr,
-          const llvm::DenseMap<Operation *, bool> *runMember = nullptr) -> LogicalResult {
-    if (guard) {
-      bool inRun = false;
-      if (auto c = dyn_cast<pyc::CombOp>(*op))
-        inRun = !hasDirtyPolledBoundaryInput(c) && runMember && runMember->lookup(op);
-      if (!inRun)
-        closeCombGuardGroup(*guard, indent);
-    }
+          const llvm::DenseMap<Operation *, llvm::SmallVector<unsigned>> *runs = nullptr)
+      -> LogicalResult {
     if (auto fifo = dyn_cast<pyc::FifoOp>(*op)) {
       emitFifoEvalWithCache(fifo, indent, changedAnyVar);
       return success();
@@ -4015,22 +4028,17 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     if (auto comb = dyn_cast<pyc::CombOp>(*op)) {
       unsigned index = combIndex.lookup(comb.getOperation());
       if (!hasDirtyPolledBoundaryInput(comb)) {
-        if (guard && runMember && runMember->lookup(op)) {
-          unsigned guardWord = index / 64;
-          if (guard->openGuardWord != guardWord) {
-            closeCombGuardGroup(*guard, indent);
-            os << indent << "if (!_pyc_comb_dirty.wordClean(" << guardWord
-               << "u)) {\n";
-            guard->openGuardWord = guardWord;
+        if (runs) {
+          auto runIt = runs->find(op);
+          if (runIt != runs->end()) {
+            if (!runIt->second.empty())
+              emitCombRunDispatch(runIt->second, indent, os);
+            return success();
           }
-          os << indent << "  if (_pyc_comb_dirty.test(" << index << "u)) {\n";
-          os << indent << "    eval_comb_" << index << "();\n";
-          os << indent << "  }\n";
-        } else {
-          os << indent << "if (_pyc_comb_dirty.test(" << index << "u)) {\n";
-          os << indent << "  eval_comb_" << index << "();\n";
-          os << indent << "}\n";
         }
+        os << indent << "if (_pyc_comb_dirty.test(" << index << "u)) {\n";
+        os << indent << "  eval_comb_" << index << "();\n";
+        os << indent << "}\n";
       } else {
         os << indent << "eval_comb_" << index << "();\n";
       }
@@ -4421,14 +4429,10 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
                                  "_part_" + std::to_string(part);
         stageEvalMethods[stage].push_back(methodName);
         os << "  inline void " << methodName << "() {\n";
-        CombGuardGroupState stageGuard;
-        llvm::DenseMap<Operation *, bool> stageRunMember =
-            buildCombRunMember(ops, begin, end);
+        auto stageRuns = buildCombRuns(ops, begin, end);
         for (unsigned i = begin; i < end; ++i)
-          if (failed(emitEvalNode(ops[i], "    ", llvm::StringRef(), &stageGuard,
-                                  &stageRunMember)))
+          if (failed(emitEvalNode(ops[i], "    ", llvm::StringRef(), &stageRuns)))
             return failure();
-        closeCombGuardGroup(stageGuard, "    ");
         os << "  }\n\n";
       }
     }
@@ -4442,12 +4446,10 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
         std::string methodName = "eval_topo_part_" + std::to_string(chunkIdx);
         topoEvalMethods.push_back(methodName);
         os << "  inline void " << methodName << "() {\n";
-        CombGuardGroupState topoGuard;
-        llvm::DenseMap<Operation *, bool> chunkRunMember = buildCombRunMember(fullOrdered, begin, end);
+        auto chunkRuns = buildCombRuns(fullOrdered, begin, end);
         for (unsigned i = begin; i < end; ++i)
-          if (failed(emitEvalNode(fullOrdered[i], "    ", llvm::StringRef(), &topoGuard, &chunkRunMember)))
+          if (failed(emitEvalNode(fullOrdered[i], "    ", llvm::StringRef(), &chunkRuns)))
             return failure();
-        closeCombGuardGroup(topoGuard, "    ");
         os << "  }\n\n";
       }
     }
@@ -4496,12 +4498,10 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       for (const std::string &methodName : topoEvalMethods)
         os << "    " << methodName << "();\n";
     } else {
-      CombGuardGroupState evalGuard;
-      llvm::DenseMap<Operation *, bool> evalRunMember = buildCombRunMember(fullOrdered, 0, fullOrdered.size());
+      auto evalRuns = buildCombRuns(fullOrdered, 0, fullOrdered.size());
       for (Operation *op : fullOrdered)
-        if (failed(emitEvalNode(op, "    ", llvm::StringRef(), &evalGuard, &evalRunMember)))
+        if (failed(emitEvalNode(op, "    ", llvm::StringRef(), &evalRuns)))
           return failure();
-      closeCombGuardGroup(evalGuard, "    ");
     }
   } else {
     os << "    eval_comb_pass();\n";
