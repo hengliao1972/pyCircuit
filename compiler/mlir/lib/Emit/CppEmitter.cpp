@@ -2884,6 +2884,15 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   LaneMarkTable laneMarkTable;
   llvm::DenseMap<int64_t, LoopMarkInfo> loopMarks;
   std::size_t laneMarkWords = 0;
+  std::size_t pendingWords = 0;
+  struct CtlPoll {
+    Value signal;
+    bool level = false;
+    std::vector<std::uint64_t> words;
+  };
+  llvm::SmallVector<CtlPoll, 4> ctlPolls;
+  std::vector<std::uint64_t> fusedVisit;
+  bool visitEvery = false;
   if (!fusedRegLoopIds.empty()) {
     // Attribute a lane to the comb that produces its next value by matching the
     // emitted symbol: names are minted from the original producer, so a lane
@@ -2895,7 +2904,18 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
         resultNameToComb[nt.get(res)] = {static_cast<unsigned>(i),
                                          static_cast<unsigned>(ri)};
     }
-    for (int64_t loopId : fusedRegLoopIds) {
+    // The walk visits a fused loop only when its bit in _pyc_fused_pending is
+    // set: a comb result arms the loops it feeds or enables at its own publish,
+    // other rst/en drivers are polled in tick_sample.
+    pendingWords = (fusedRegLoopIds.size() + 63u) / 64u;
+    llvm::DenseMap<std::pair<unsigned, unsigned>, std::vector<std::uint64_t>>
+        pendingArms;
+    auto armPending = [&](std::pair<unsigned, unsigned> publish,
+                          std::size_t job) {
+      auto it = pendingArms.try_emplace(publish, pendingWords, 0).first;
+      it->second[job / 64u] |= std::uint64_t{1} << (job % 64u);
+    };
+    for (auto [job, loopId] : llvm::enumerate(fusedRegLoopIds)) {
       LoopMarkInfo &info = loopMarks[loopId];
       info.array = "_pyc_lane_marks_" + std::to_string(loopId);
       unsigned lane = 0;
@@ -2915,6 +2935,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
         const unsigned word = lane / 64u;
         const std::uint64_t mask = std::uint64_t{1} << (lane % 64u);
         if (hasOwner) {
+          armPending({ownerComb, ownerResult}, job);
           auto &into = laneMarkTable[{ownerComb, ownerResult}];
           if (!into.empty() && into.back().array == info.array &&
               into.back().word == word)
@@ -2943,6 +2964,38 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     }
     if (laneMarkWords == 0)
       return f.emitError("fused register loop has no lanes");
+    for (auto [job, loopId] : llvm::enumerate(fusedRegLoopIds)) {
+      pyc::RegOp r0 = regLoopRegs[loopId].front();
+      const Value ctl[2] = {Value(r0.getRst()), Value(r0.getEn())};
+      for (unsigned c = 0; c != 2; ++c) {
+        if (c == 1) {
+          auto nameIt = resultNameToComb.find(nt.get(ctl[c]));
+          if (nameIt != resultNameToComb.end()) {
+            armPending(nameIt->second, job);
+            continue;
+          }
+        }
+        if (isa_and_nonnull<pyc::ConstantOp, arith::ConstantOp>(
+                ctl[c].getDefiningOp()))
+          continue;
+        auto it = llvm::find_if(ctlPolls, [&](const CtlPoll &p) {
+          return p.signal == ctl[c] && p.level == (c == 0);
+        });
+        if (it == ctlPolls.end())
+          it = ctlPolls.insert(
+              ctlPolls.end(),
+              CtlPoll{ctl[c], c == 0,
+                      std::vector<std::uint64_t>(pendingWords, 0)});
+        it->words[job / 64u] |= std::uint64_t{1} << (job % 64u);
+      }
+    }
+    for (auto &[publish, words] : pendingArms) {
+      auto &into = laneMarkTable[publish];
+      for (unsigned w = 0; w < pendingWords; ++w)
+        if (words[w] != 0)
+          into.push_back({"_pyc_fused_pending", w, words[w]});
+    }
+    fusedVisit.assign(pendingWords, 0);
     for (int64_t loopId : fusedRegLoopIds) {
       const LoopMarkInfo &info = loopMarks[loopId];
       os << "  std::array<std::uint64_t, " << info.words << "> " << info.array
@@ -2954,7 +3007,10 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     if (!combs.empty()) {
       os << "  std::array<pyc::cpp::RegLoop *, " << fusedRegLoopIds.size()
          << "> _pyc_fused_loops{};\n";
-      os << "  unsigned _pyc_fused_count = 0;\n";
+      os << "  std::array<std::uint64_t, " << pendingWords
+         << "> _pyc_fused_pending{};\n";
+      for (unsigned k = 0; k < ctlPolls.size(); ++k)
+        os << "  bool _pyc_fused_ctl_cache_" << k << " = false;\n";
       os << "  void _pyc_fused_register() {\n";
       unsigned job = 0;
       for (int64_t loopId : fusedRegLoopIds) {
@@ -2994,21 +3050,45 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
         const std::uint64_t tailMask =
             tailBits == 64 ? ~std::uint64_t{0}
                            : ((std::uint64_t{1} << tailBits) - 1);
+        const unsigned pendingWord = job / 64u;
+        const std::uint64_t pendingBit = std::uint64_t{1} << (job % 64u);
+        if (!markInfo.always.empty() || wakeEntries.empty())
+          fusedVisit[pendingWord] |= pendingBit;
         os << "    _pyc_fused_loops[" << job++ << "] = &" << loop << ";\n";
         os << "    " << loop << ".set_fused_commit(" << markInfo.array
            << ".data(), ";
         if (wakeEntries.empty()) {
           os << "nullptr, 0, nullptr, nullptr, " << markInfo.words
-             << "u, 0x0ull);\n";
+             << "u, 0x0ull";
         } else {
           os << always << ".data(), " << markInfo.always.size() << "u, " << wake
              << ".offsets.data(), " << wake << ".entries.data(), "
              << markInfo.words << "u, 0x" << llvm::utohexstr(tailMask)
-             << "ull);\n";
+             << "ull";
         }
+        os << ", _pyc_fused_pending.data() + " << pendingWord << "u, 0x"
+           << llvm::utohexstr(pendingBit) << "ull);\n";
       }
-      os << "    _pyc_fused_count = " << fusedRegLoopIds.size() << "u;\n";
+      // Every loop is visited once so its gate state starts current.
+      for (unsigned w = 0; w + 1 < pendingWords; ++w)
+        os << "    _pyc_fused_pending[" << w << "u] = ~std::uint64_t{0};\n";
+      const unsigned tailBits =
+          static_cast<unsigned>(fusedRegLoopIds.size() - (pendingWords - 1) * 64u);
+      os << "    _pyc_fused_pending[" << pendingWords - 1 << "u] = 0x"
+         << llvm::utohexstr(tailBits == 64 ? ~std::uint64_t{0}
+                                           : ((std::uint64_t{1} << tailBits) - 1))
+         << "ull;\n";
       os << "  }\n\n";
+      visitEvery =
+          llvm::any_of(fusedVisit, [](std::uint64_t w) { return w != 0; });
+      if (visitEvery) {
+        os << "  static constexpr std::array<std::uint64_t, " << pendingWords
+           << "> _pyc_fused_visit{{";
+        llvm::interleaveComma(fusedVisit, os, [&](std::uint64_t w) {
+          os << "0x" << llvm::utohexstr(w) << "ull";
+        });
+        os << "}};\n";
+      }
     }
   }
 
@@ -4711,8 +4791,32 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       for (int64_t loopId : fusedRegLoopIds)
         os << "      " << regLoopName(loopId) << ".direct_commit();\n";
     } else {
-      os << "      for (unsigned _pyc_fused_i = 0; _pyc_fused_i < _pyc_fused_count; ++_pyc_fused_i)\n";
-      os << "        _pyc_fused_loops[_pyc_fused_i]->fused_commit(_pyc_comb_dirty);\n";
+      for (auto [k, poll] : llvm::enumerate(ctlPolls)) {
+        std::string cache = "_pyc_fused_ctl_cache_" + std::to_string(k);
+        std::string now = "_pyc_fused_ctl_" + std::to_string(k);
+        os << "      const bool " << now << " = " << nt.get(poll.signal)
+           << ".toBool();\n";
+        os << "      if ("
+           << (poll.level ? now + " | " + cache : cache + " != " + now)
+           << ") {\n";
+        os << "        " << cache << " = " << now << ";\n";
+        for (unsigned w = 0; w < pendingWords; ++w)
+          if (poll.words[w] != 0)
+            os << "        _pyc_fused_pending[" << w << "u] |= 0x"
+               << llvm::utohexstr(poll.words[w]) << "ull;\n";
+        os << "      }\n";
+      }
+      os << "      for (unsigned _pyc_fused_w = 0; _pyc_fused_w < "
+         << pendingWords << "u; ++_pyc_fused_w) {\n";
+      os << "        std::uint64_t _pyc_fused_bits = _pyc_fused_pending[_pyc_fused_w]"
+         << (visitEvery ? " | _pyc_fused_visit[_pyc_fused_w]" : "") << ";\n";
+      os << "        _pyc_fused_pending[_pyc_fused_w] = 0;\n";
+      os << "        while (_pyc_fused_bits != 0) {\n";
+      os << "          const unsigned _pyc_fused_b = static_cast<unsigned>(__builtin_ctzll(_pyc_fused_bits));\n";
+      os << "          _pyc_fused_bits &= _pyc_fused_bits - 1;\n";
+      os << "          _pyc_fused_loops[_pyc_fused_w * 64u + _pyc_fused_b]->fused_commit(_pyc_comb_dirty);\n";
+      os << "        }\n";
+      os << "      }\n";
     }
     os << "    }\n";
   }
