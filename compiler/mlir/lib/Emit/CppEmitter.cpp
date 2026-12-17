@@ -1111,6 +1111,7 @@ static bool isDirtyDrivenInput(Value input) {
 // otherwise take the run's lowest set member bit until none is left. Bits at
 // or below the dispatched one are dropped for this visit, so each member runs
 // at most once per pass, exactly like one test per comb.
+// The dispatcher takes the member's dirty bit before calling it.
 static void emitCombRunDispatch(llvm::ArrayRef<unsigned> combIndices,
                                 llvm::StringRef indent,
                                 llvm::raw_ostream &os) {
@@ -1129,8 +1130,8 @@ static void emitCombRunDispatch(llvm::ArrayRef<unsigned> combIndices,
      << "    _pyc_rest = ~((std::uint64_t{2} << __builtin_ctzll(_pyc_bits)) - 1);\n";
   os << indent << "    switch (__builtin_ctzll(_pyc_bits)) {\n";
   for (unsigned index : combIndices)
-    os << indent << "    case " << index % 64 << ": eval_comb_" << index
-       << "(); break;\n";
+    os << indent << "    case " << index % 64 << ": _pyc_comb_dirty.take(" << index
+       << "u); eval_comb_" << index << "(); break;\n";
   os << indent << "    }\n";
   os << indent << "  }\n";
   os << indent << "}\n";
@@ -1144,9 +1145,12 @@ static bool hasDirtyPolledBoundaryInput(pyc::CombOp comb) {
 
 static void emitCombInputGuard(
     pyc::CombOp comb, llvm::raw_ostream &os, NameTable &nt, unsigned idx) {
-  os << "    bool _pyc_comb_should_eval = _pyc_comb_dirty.take(" << idx
+  // Dispatchers take the comb's dirty bit; only a comb with inputs that no
+  // producer wakes takes it again to poll them.
+  if (!hasDirtyPolledBoundaryInput(comb))
+    return;
+  os << "    bool _pyc_comb_inputs_changed = _pyc_comb_dirty.take(" << idx
      << "u);\n";
-  os << "    bool _pyc_comb_inputs_changed = _pyc_comb_should_eval;\n";
   for (auto [inputIndex, input] : llvm::enumerate(comb.getInputs())) {
     if (isDirtyDrivenInput(input))
       continue;
@@ -3308,6 +3312,12 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
         continue;
       ordered.push_back(&op);
     }
+    // Constants and delay taps keep their value for the whole call, so they
+    // are assigned once ahead of the passes.
+    for (Operation *op : ordered)
+      if (isa<arith::ConstantOp, pyc::ConstantOp, pyc::DelayTapOp>(*op))
+        if (failed(emitCombAssign(*op, os, nt, /*ps=*/nullptr, &delayLoopLines)))
+          return failure();
     // Block order may wake a comb that already ran, so one pass can leave the
     // design stale; repeat until every wake has been consumed.
     os << "    for (unsigned _pyc_iter = 0; ; ++_pyc_iter) {\n";
@@ -3359,6 +3369,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
             dispatchedUntil = end;
           } else {
             os << "    if (_pyc_comb_dirty.test(" << index << "u)) {\n";
+            os << "      _pyc_comb_dirty.take(" << index << "u);\n";
             os << "      eval_comb_" << index << "();\n";
             os << "    }\n";
           }
@@ -3413,6 +3424,10 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       // Plain wire computation must run every pass: it feeds outputs, polled
       // combs, and downstream combs regardless of dirty state, so it must
       // never sit inside a wordClean guard group.
+      if (blockOrder && isa<arith::ConstantOp, pyc::ConstantOp, pyc::DelayTapOp>(*op)) {
+        ++opIdx;
+        continue;
+      }
       if (failed(emitCombAssign(*op, os, nt, /*ps=*/nullptr, &delayLoopLines)))
         return failure();
       ++opIdx;
@@ -4046,6 +4061,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
           }
         }
         os << indent << "if (_pyc_comb_dirty.test(" << index << "u)) {\n";
+        os << indent << "  _pyc_comb_dirty.take(" << index << "u);\n";
         os << indent << "  eval_comb_" << index << "();\n";
         os << indent << "}\n";
       } else {
@@ -4344,8 +4360,8 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       os << "      bool _pyc_prim_changed = false;\n";
       for (const std::string &methodName : primGroupMethods)
         os << "      " << methodName << "(_pyc_prim_changed);\n";
-      os << "      eval_comb_pass();\n";
       os << "      if (!_pyc_prim_changed) break;\n";
+      os << "      eval_comb_pass();\n";
       os << "    }\n";
     }
     os << "  }\n\n";

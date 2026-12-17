@@ -34,15 +34,23 @@ int expectChain(const Dut &dut, unsigned p, unsigned q) {
 }
 
 #if FIXED_POINT
-// a2 = a + 1, b1 = a2 ^ 0xAA, a1 = a | b1, inst_out = b1 + 2 + 1.
+// a2 = a + 1, b1 = a2 ^ 0xAA, a1 = a | b1, inst_out = b1 + 2 + k8,
+// s1 = inst_out ^ 51; k70 and k130 are the wide top-level constants.
 int expectCycle(const Dut &dut, unsigned a) {
   const unsigned b1 = ((a + 1u) & 0xFFu) ^ 0xAAu;
   if (u8(dut.a1) != ((a | b1) & 0xFFu))
     return fail("a1");
   if (u8(dut.b1) != b1)
     return fail("b1");
-  if (u8(dut.inst_out) != ((b1 + 3u) & 0xFFu))
+  if (u8(dut.inst_out) != ((b1 + 9u) & 0xFFu))
     return fail("inst_out");
+  if (u8(dut.s1) != (((b1 + 9u) & 0xFFu) ^ 0x33u))
+    return fail("s1");
+  if (dut.k70.word(0) != 0xCBA987654321FEDCull || dut.k70.word(1) != 0x2Dull)
+    return fail("k70");
+  if (dut.k130.word(0) != 0x123456789ABCDEFull ||
+      dut.k130.word(1) != 0x5555AAAA5555AAAAull || dut.k130.word(2) != 0x2ull)
+    return fail("k130");
   return 0;
 }
 #endif
