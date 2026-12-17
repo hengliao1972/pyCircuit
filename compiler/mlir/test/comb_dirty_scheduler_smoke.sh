@@ -210,7 +210,52 @@ int main() {
   dut.strb8 = pyc::cpp::Wire<8>(0);
   step(0);
   step(1);
-  return dut.sync_data.word(0) == 0x5B ? 0 : 4;
+  if (dut.sync_data.word(0) != 0x5B)
+    return 4;
+  // A sample the rising edge staged but nobody committed before the clock
+  // falls is dropped by the falling-edge call, never applied.
+  step(0);
+  dut.strb = pyc::cpp::Wire<1>(1);
+  dut.strb8 = pyc::cpp::Wire<8>(0xFF);
+  dut.data64 = pyc::cpp::Wire<64>(0x7777);
+  dut.clk = pyc::cpp::Wire<1>(1);
+  dut.eval();
+  dut.tick_sample();
+  dut.clk = pyc::cpp::Wire<1>(0);
+  dut.tick_sample();
+  dut.tick_commit();
+  dut.eval();
+  if (dut.byte_data.word(0) != 0x1235)
+    return 5;
+  // Inputs keep moving after the falling edge: a repeat at that level must
+  // still notice them, and the next rising edge samples them.
+  dut.data64 = pyc::cpp::Wire<64>(0x5555);
+  dut.eval();
+  dut.tick_sample();
+  dut.tick_commit();
+  dut.eval();
+  if (dut.byte_data.word(0) != 0x1235)
+    return 6;
+  dut.clk = pyc::cpp::Wire<1>(1);
+  dut.eval();
+  dut.tick_sample();
+  dut.tick_commit();
+  dut.eval();
+  if (dut.byte_data.word(0) != 0x5556)
+    return 7;
+  // The fifo steps once per call: after the falling edge, a repeat at that
+  // level with unchanged inputs must not step it again.
+  dut.rst = pyc::cpp::Wire<1>(1);
+  step(1);
+  step(0);
+  dut.rst = pyc::cpp::Wire<1>(0);
+  dut.ready = pyc::cpp::Wire<1>(0);
+  dut.valid = pyc::cpp::Wire<1>(0);
+  step(1);
+  dut.valid = pyc::cpp::Wire<1>(1);
+  step(0);
+  step(0);
+  return dut.pyc_fifo_8_inst.debug_count() == 1 ? 0 : 8;
 }
 CPP
 "${CXX}" -std=c++17 -O0 \
@@ -218,8 +263,12 @@ CPP
   "${primitive_dir}/driver.cpp" -o "${OUT}/run_primitives"
 "${OUT}/run_primitives"
 # Only inputs that can change keep a tick snapshot: the fast clock is covered
-# by the module edge check, one guard per clocked primitive.
-test "$(grep -c 'if (_pyc_tick_edge | !' "${primitive_cpp}")" -eq 6
+# by the module edge check, one guard per clocked primitive: the rising edge
+# refreshes them, the falling edge still reaches the primitive; the fifo, which
+# steps per call, keeps the refresh on both edges.
+test "$(grep -c 'if (_pyc_rise_edge | !' "${primitive_cpp}")" -eq 5
+test "$(grep -c '} else if (_pyc_fall_edge) {' "${primitive_cpp}")" -eq 5
+test "$(grep -c 'if (_pyc_rise_edge | _pyc_fall_edge | !' "${primitive_cpp}")" -eq 1
 if grep -q '_tick_input_[0-9]* != pyc_constant_' "${primitive_cpp}"; then
   echo "fail: constant tick input still polled" >&2
   exit 1
