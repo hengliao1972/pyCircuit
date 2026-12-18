@@ -19,7 +19,9 @@ can stay backend-agnostic.
 Examples:
 
 - Verilog: `runtime/verilog/pyc_reg.v` defines `module pyc_reg #(WIDTH) (...)`
-- C++: `runtime/cpp/pyc_primitives.hpp` defines `template<unsigned Width> class pyc::cpp::pyc_reg { ... }`
+- C++: `runtime/cpp/pyc_reg.hpp` defines `template<unsigned Width> class pyc::cpp::pycReg { ... }`
+
+Runtime header ownership map: `runtime/cpp/README.md`.
 
 Current checked-in primitives (prototype):
 
@@ -30,7 +32,7 @@ Current checked-in primitives (prototype):
   - `pyc_fifo` (strict handshake, single-clock)
   - `pyc_async_fifo` (dual-clock CDC stream FIFO)
 - Memory:
-  - `pyc_byte_mem` (byte-addressed, async read + sync write, prototype)
+  - `pyc_async_mem_nm` (byte-addressed, N-read x M-write, combinational read + sync write)
   - `pyc_sync_mem` (1R1W, synchronous read, registered output)
   - `pyc_sync_mem_dp` (2R1W, synchronous read, registered outputs)
 - CDC:
