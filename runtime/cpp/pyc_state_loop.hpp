@@ -100,7 +100,10 @@ public:
   void compute(bool clkNow) {
     if (__builtin_expect(!rise(clkNow), 1)) {
       pendingValid_ = false;
-      clear_pending();
+      // commit() is gated by pendingValid_ alone: only a probe bound to a
+      // lane reads the dropped flags, so an unbound loop skips the clear.
+      if (!pendingLanes_.empty())
+        clear_pending();
       return;
     }
     pendingValid_ = true;
@@ -111,15 +114,14 @@ public:
     const bool e = en_->toBool();
     const bool go = r | e;
     // Base pointers hoisted out of the walk (same shape as commit()).
-    const std::uint64_t *const *const d = d_.data();
-    const std::uint64_t *const *const init = init_.data();
+    const std::uint64_t *const *const srcs = r ? init_.data() : d_.data();
     const unsigned *const words = words_.data();
     const std::size_t *const laneOff = laneOff_.data();
     char *const pending = pending_.data();
     std::uint64_t *const store = qStore_.data();
     for (std::size_t i = 0; i < n; ++i) {
       pending[i] = static_cast<char>(go);
-      const std::uint64_t *src = r ? init[i] : d[i];
+      const std::uint64_t *src = srcs[i];
       std::uint64_t *next = store + laneOff[i];
       if (words[i] == 1) {
         next[0] = src[0];
@@ -145,18 +147,20 @@ public:
       return dirty_;
     pendingValid_ = false;
     const std::size_t n = q_.size();
+    // One rst/en per loop: lane 0's flag stands for every lane, so an edge
+    // that found the loop disabled skips the walk without a per-lane test.
+    if (n == 0 || pending_[0] == 0)
+      return dirty_;
     for (std::size_t i = 0; i < n; ++i) {
-      if (__builtin_expect(pending_[i] != 0, 0)) {
-        std::uint64_t *q = q_[i];
-        const std::uint64_t *next = qStore_.data() + laneOff_[i];
-        bool changed = false;
-        for (unsigned w = 0; w < words_[i]; ++w) {
-          changed |= q[w] != next[w];
-          q[w] = next[w];
-        }
-        if (changed)
-          mark_bit(dirty_.data(), i);
+      std::uint64_t *q = q_[i];
+      const std::uint64_t *next = qStore_.data() + laneOff_[i];
+      bool changed = false;
+      for (unsigned w = 0; w < words_[i]; ++w) {
+        changed |= q[w] != next[w];
+        q[w] = next[w];
       }
+      if (changed)
+        mark_bit(dirty_.data(), i);
     }
     return dirty_;
   }
@@ -171,15 +175,14 @@ public:
     const bool r = rst_->toBool();
     const bool go = r | en_->toBool();
     if (go) {
-      std::uint64_t *const *const d = d_.data();
-      const std::uint64_t *const *const init = init_.data();
+      const std::uint64_t *const *const srcs = r ? init_.data() : d_.data();
       std::uint64_t *const *const qp = q_.data();
       const unsigned *const words = words_.data();
       for (std::size_t base = 0; base < n; base += 64) {
         const std::size_t end = (base + 64 < n) ? base + 64 : n;
         std::uint64_t mask = 0;
         for (std::size_t i = base; i < end; ++i) {
-          const std::uint64_t *src = r ? init[i] : d[i];
+          const std::uint64_t *src = srcs[i];
           std::uint64_t *q = qp[i];
           if (words[i] == 1) {
             const std::uint64_t v = src[0];
@@ -224,8 +227,7 @@ public:
     if (go) {
       // Base pointers hoisted out of the walk (same shape as direct_commit()):
       // no per-lane re-addressing of the lane tables.
-      std::uint64_t *const *const d = d_.data();
-      const std::uint64_t *const *const init = init_.data();
+      const std::uint64_t *const *const srcs = r ? init_.data() : d_.data();
       std::uint64_t *const *const qp = q_.data();
       const unsigned *const laneWords = words_.data();
       // `marks` carries real lane bits only: the emitter fills the last mark
@@ -239,7 +241,7 @@ public:
           const unsigned bit = static_cast<unsigned>(__builtin_ctzll(bits));
           bits &= bits - 1;
           const std::size_t i = base + bit;
-          const std::uint64_t *src = r ? init[i] : d[i];
+          const std::uint64_t *src = srcs[i];
           std::uint64_t *q = qp[i];
           if (laneWords[i] == 1) {
             const std::uint64_t v = src[0];
