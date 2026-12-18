@@ -274,6 +274,151 @@ if grep -q '_tick_input_[0-9]* != pyc_constant_' "${primitive_cpp}"; then
   exit 1
 fi
 
+# Word-level comb dispatch: a run of consecutive guarded combs sharing a
+# dirty word is dispatched by its lowest set bit instead of one test per
+# comb, and each member runs at most once per pass. The fixed-point module
+# spans two dirty words and carries two comb-granularity cycles (a1 <- wb <-
+# b1 <- a2, inst.out -> s1 -> inst.fb), covering eval_comb_pass(), the SCC
+# worklist path and its disabled form; the plain module takes the
+# single-pass topological eval().
+word_src="${ROOT}/compiler/mlir/test/Inputs"
+word_driver="${word_src}/comb_word_dispatch_driver.cpp"
+word_dir="${OUT}/word_dispatch"
+word_fixed="${word_dir}/fixed_point"
+word_topo="${word_dir}/topo"
+mkdir -p "${word_fixed}" "${word_topo}"
+python3 - "${word_dir}" <<'PY'
+import sys
+
+out = sys.argv[1]
+metrics = '{\\22ast_node_count\\22:0,\\22collection_count\\22:0,\\22collection_instance_count\\22:0,\\22estimated_inline_cost\\22:0,\\22hardware_call_count\\22:0,\\22instance_count\\22:%d,\\22loop_count\\22:0,\\22module_call_count\\22:0,\\22module_family_collection_count\\22:0,\\22repeat_pressure\\22:0,\\22repeated_body_clusters\\22:[],\\22source_loc\\22:0,\\22state_alloc_count\\22:0,\\22state_call_count\\22:0}'
+
+
+def attrs(name, args, results, inst):
+    names = lambda xs: ", ".join('"%s"' % x for x in xs)
+    return ("attributes {arg_names = [%s], pyc.base = %s, pyc.inline = \"false\", "
+            "pyc.kind = \"module\", pyc.params = \"{}\", pyc.struct.collections = \"[]\", "
+            "pyc.struct.metrics = \"%s\", pyc.value_param_types = [], pyc.value_params = [], "
+            "result_names = [%s]}" % (names(args), names([name]), metrics % inst,
+                                    names(results)))
+
+
+def comb(results, inputs, body):
+    bits = lambda n: ", ".join("i8" for _ in range(n))
+    lines = ["    %s = pyc.comb(%s) : (%s) -> (%s) {" % (
+        ", ".join(results), ", ".join(inputs), bits(len(inputs)), bits(len(results)))]
+    lines.append("    ^bb0(%s):" % ", ".join("%%a%d : i8" % i for i in range(len(inputs))))
+    lines += ["      " + line for line in body]
+    lines.append("      pyc.yield %s : %s" % (
+        ", ".join("%%r%d" % i for i in range(len(results))), bits(len(results))))
+    return lines + ["    }"]
+
+
+def step(k, op, res="%r0"):
+    return ["%%k = pyc.constant %d : i8" % k,
+            "%s = pyc.%s %%a0, %%k : i8, i8 -> i8" % (res, op)]
+
+
+def chains(n):
+    # x_i = x_{i-1} + 1 from x0 = p + 3; y_i = y_{i-1} + 3 from y0 = q ^ 15.
+    lines = comb(["%x0"], ["%p"], step(3, "add"))
+    lines += comb(["%y0"], ["%q"], step(15, "xor"))
+    for i in range(1, n):
+        lines += comb(["%%x%d" % i], ["%%x%d" % (i - 1)], step(1, "add"))
+        lines += comb(["%%y%d" % i], ["%%y%d" % (i - 1)], step(3, "add"))
+    return lines
+
+
+N = 40
+hdr = 'module attributes {pyc.frontend.contract = "pycircuit", pyc.top = @comb_word_dispatch} {'
+fixed = [hdr,
+         "  func.func @comb_word_dispatch_child(%x: i8, %fb: i8) -> (i8, i8) "
+         + attrs("comb_word_dispatch_child", ["x", "fb"], ["out", "unused"], 0) + " {",
+         "    %one = pyc.constant 1 : i8",
+         "    %out = pyc.add %x, %one : i8, i8 -> i8",
+         "    %zero = pyc.constant 0 : i8",
+         "    %unused = pyc.and %fb, %zero : i8, i8 -> i8",
+         "    return %out, %unused : i8, i8",
+         "  }",
+         "  func.func @comb_word_dispatch(%a: i8, %p: i8, %q: i8) -> (i8, i8, i8, i8, i8) "
+         + attrs("comb_word_dispatch", ["a", "p", "q"],
+                 ["a1", "b1", "inst_out", "x39", "y39"], 1) + " {",
+         "    %wb = pyc.wire {pyc.name = " + chr(34) + "wb" + chr(34) + "} : i8"]
+fixed += comb(["%a1", "%a2"], ["%a", "%wb"],
+              ["%r0 = pyc.or %a0, %a1 : i8, i8 -> i8"] + step(1, "add", "%r1"))
+fixed += comb(["%b1"], ["%a2"], step(170, "xor"))
+fixed += ["    pyc.assign %wb, %b1 : i8",
+          "    %ws1 = pyc.wire {pyc.name = " + chr(34) + "ws1" + chr(34) + "} : i8"]
+fixed += comb(["%s0"], ["%b1"], step(2, "add"))
+fixed += ["    %o, %unused = pyc.instance %s0, %ws1 {callee = @comb_word_dispatch_child, "
+          "name = " + chr(34) + "u_child" + chr(34) + "} : (i8, i8) -> (i8, i8)"]
+fixed += comb(["%s1"], ["%o"], step(51, "xor"))
+fixed += ["    pyc.assign %ws1, %s1 : i8"]
+fixed += chains(N)
+fixed += ["    return %a1, %b1, %o, %x39, %y39 : i8, i8, i8, i8, i8", "  }", "}"]
+topo = [hdr,
+        "  func.func @comb_word_dispatch(%p: i8, %q: i8) -> (i8, i8) "
+        + attrs("comb_word_dispatch", ["p", "q"], ["x39", "y39"], 0) + " {"]
+topo += chains(N) + ["    return %x39, %y39 : i8, i8", "  }", "}"]
+for name, lines in (("comb_word_dispatch", fixed), ("comb_word_dispatch_topo", topo)):
+    with open("%s/%s.mlir" % (out, name), "w", encoding="utf-8") as handle:
+        handle.write("\n".join(lines) + "\n")
+PY
+"${PYCC}" "${word_dir}/comb_word_dispatch.mlir" --emit=cpp \
+  -o "${word_fixed}/comb_word_dispatch.cpp" "${common[@]}"
+"${PYCC}" "${word_dir}/comb_word_dispatch_topo.mlir" --emit=cpp \
+  -o "${word_topo}/comb_word_dispatch.cpp" "${common[@]}"
+# $1: output dir, $2: FIXED_POINT, $3: label; the rest are extra defines.
+word_run() {
+  local dir=$1 fixed_point=$2 label=$3
+  shift 3
+  "${CXX}" -std=c++17 -O0 -DFIXED_POINT="${fixed_point}" \
+    -DDUT_CPP='"comb_word_dispatch.cpp"' -DDUT_NAME=comb_word_dispatch "$@" \
+    -I"${dir}" -I"${ROOT}/.pycircuit_out/toolchain/install/include" \
+    "${word_driver}" -o "${dir}/run_${label}"
+  "${dir}/run_${label}"
+}
+word_run "${word_fixed}" 1 default
+PYC_SIM_FAST=1 word_run "${word_fixed}" 1 fast
+PYC_SIM_FAST=1 word_run "${word_fixed}" 1 no_worklist \
+  -DPYC_DISABLE_SCC_WORKLIST_EVAL
+word_run "${word_topo}" 0 topo
+echo "ok comb word dispatch behavior"
+# A member that sets its own dirty bit again never converges: the run loop
+# must hand it to the next pass so the pass limit aborts instead of a hang.
+word_wake="${word_dir}/self_wake"
+mkdir -p "${word_wake}"
+sed 's/case 6: eval_comb_6(); break;/case 6: eval_comb_6(); _pyc_comb_dirty.mark(6u); break;/' \
+  "${word_fixed}/comb_word_dispatch.cpp" > "${word_wake}/comb_word_dispatch.cpp"
+test "$(grep -c '_pyc_comb_dirty.mark(6u)' "${word_wake}/comb_word_dispatch.cpp")" -eq 1
+"${CXX}" -std=c++17 -O0 -DFIXED_POINT=1 \
+  -DDUT_CPP='"comb_word_dispatch.cpp"' -DDUT_NAME=comb_word_dispatch \
+  -I"${word_wake}" -I"${ROOT}/.pycircuit_out/toolchain/install/include" \
+  "${word_driver}" -o "${word_wake}/run_self_wake"
+rc=0
+timeout 20 "${word_wake}/run_self_wake" >"${word_wake}/run.out" 2>&1 || rc=$?
+test "${rc}" -eq 134
+grep -q 'failed to converge' "${word_wake}/run.out"
+echo "ok comb word dispatch self-wake abort"
+
+# Fixed-point module: the runs are {b1, s0}, the interleaved x/y chains up
+# to bit 63 and their continuation in word 1; s1 stays a singleton and the
+# SCC worklist parts keep one test per comb.
+word_cpp="${word_fixed}/comb_word_dispatch.cpp"
+grep -q 'DirtyBitset<84>' "${word_cpp}"
+test "$(grep -c '_pyc_comb_dirty.word(0u) & 0x5ull' "${word_cpp}")" -eq 2
+test "$(grep -c '_pyc_comb_dirty.word(0u) & 0xFFFFFFFFFFFFFFC0ull' "${word_cpp}")" -eq 2
+test "$(grep -c '_pyc_comb_dirty.word(1u) & 0xFFFFFull' "${word_cpp}")" -eq 2
+test "$(grep -c 'if (!_pyc_comb_dirty.wordClean(' "${word_cpp}")" -eq 3
+test "$(grep -c 'switch (__builtin_ctzll(_pyc_bits))' "${word_cpp}")" -eq 3
+test "$(grep -c '& _pyc_rest' "${word_cpp}")" -eq 6
+test "$(grep -c 'if (_pyc_comb_dirty.test(3u))' "${word_cpp}")" -eq 2
+test "$(grep -c 'if (_pyc_comb_dirty.test(' "${word_cpp}")" -eq 83
+# Topological module: x and y chains split into two runs per dirty word.
+word_cpp="${word_topo}/comb_word_dispatch.cpp"
+test "$(grep -c 'if (!_pyc_comb_dirty.wordClean(' "${word_cpp}")" -eq 4
+test "$(grep -c '_pyc_comb_dirty.test(' "${word_cpp}")" -eq 0
+
 if grep -R -E '_pyc_sim_stats|PYC_SIM_STATS|PYC_SIM_TIMING|dump_sim_stats' \
     "${OUT}" --include='*.cpp'; then
   echo "fail: generated C++ still contains simulator stats" >&2

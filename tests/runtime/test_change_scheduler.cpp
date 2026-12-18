@@ -26,6 +26,7 @@ void testDirtyBitset() {
   assert(dirty.mark(0));
   assert(dirty.mark(64));
   assert(dirty.count() == 4);
+  assert(dirty.word(0) == 1u && dirty.word(1) == 3u && dirty.word(2) == 2u);
   assert(dirty.test(65));
   assert(dirty.take(65));
   assert(!dirty.test(65));

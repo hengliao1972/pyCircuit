@@ -104,6 +104,12 @@ public:
     return words_[word] == 0;
   }
 
+  // Raw dirty word for generated word-level dispatch loops.
+  std::uint64_t word(std::size_t word) const noexcept {
+    assert(word < kWords && "dirty word index exceeds fixed capacity");
+    return words_[word];
+  }
+
   std::size_t count() const noexcept {
     std::size_t total = 0;
     for (std::uint64_t word : words_) {
