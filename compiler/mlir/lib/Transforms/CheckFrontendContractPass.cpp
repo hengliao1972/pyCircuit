@@ -301,14 +301,14 @@ public:
       // Decision 0017: optional `short_name` is preferred for path segments.
       llvm::StringSet<> segUsed;
       f.walk([&](pyc::InstanceOp inst) {
-        auto nameAttr = inst->getAttrOfType<StringAttr>("name");
+        auto nameAttr = inst.getName();
         if (!nameAttr) {
           inst.emitError() << "[PYC941] missing required instance name "
                            << "(hint: frontend must always stamp InstanceOp `name` for stable canonical paths)";
           ok = false;
           return;
         }
-        llvm::StringRef v = nameAttr.getValue();
+        llvm::StringRef v = *nameAttr;
         if (!isValidIdent(v)) {
           inst.emitError() << "[PYC940] invalid instance name `" << v
                            << "` (expected [A-Za-z_][A-Za-z0-9_]*; no escaping supported)";
@@ -353,12 +353,10 @@ public:
         llvm::StringSet<> memNames;
         f.walk([&](Operation *op) {
           llvm::StringRef opKind{};
-          if (isa<pyc::ByteMemOp>(op))
-            opKind = "byte_mem";
-          else if (isa<pyc::SyncMemOp>(op))
-            opKind = "sync_mem";
-          else if (isa<pyc::SyncMemDPOp>(op))
-            opKind = "sync_mem_dp";
+          if (isa<pyc::AsyncMemNMOp>(op))
+            opKind = "async_mem_nm";
+          else if (isa<pyc::SyncMemNMOp>(op))
+            opKind = "sync_mem_nm";
           else
             return;
 
