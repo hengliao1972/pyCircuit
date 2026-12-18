@@ -332,17 +332,19 @@ def chains(n):
 N = 40
 hdr = 'module attributes {pyc.frontend.contract = "pycircuit", pyc.top = @comb_word_dispatch} {'
 fixed = [hdr,
-         "  func.func @comb_word_dispatch_child(%x: i8, %fb: i8) -> (i8, i8) "
-         + attrs("comb_word_dispatch_child", ["x", "fb"], ["out", "unused"], 0) + " {",
-         "    %one = pyc.constant 1 : i8",
-         "    %out = pyc.add %x, %one : i8, i8 -> i8",
+         "  func.func @comb_word_dispatch_child(%x: i8, %fb: i8, %en: i8) -> (i8, i8) "
+         + attrs("comb_word_dispatch_child", ["x", "fb", "en"], ["out", "unused"], 0) + " {",
+         "    %out = pyc.add %x, %en : i8, i8 -> i8",
          "    %zero = pyc.constant 0 : i8",
          "    %unused = pyc.and %fb, %zero : i8, i8 -> i8",
          "    return %out, %unused : i8, i8",
          "  }",
-         "  func.func @comb_word_dispatch(%a: i8, %p: i8, %q: i8) -> (i8, i8, i8, i8, i8) "
+         "  func.func @comb_word_dispatch(%a: i8, %p: i8, %q: i8) -> (i8, i8, i8, i8, i8, i8, i70, i130) "
          + attrs("comb_word_dispatch", ["a", "p", "q"],
-                 ["a1", "b1", "inst_out", "x39", "y39"], 1) + " {",
+                 ["a1", "b1", "inst_out", "s1", "x39", "y39", "k70", "k130"], 1) + " {",
+         "    %k8 = pyc.constant 7 : i8",
+         "    %k70 = pyc.constant 75222050998243593158364 : i70",
+         "    %k130 = pyc.constant 793993920221400275148719509331522604527 : i130",
          "    %wb = pyc.wire {pyc.name = " + chr(34) + "wb" + chr(34) + "} : i8"]
 fixed += comb(["%a1", "%a2"], ["%a", "%wb"],
               ["%r0 = pyc.or %a0, %a1 : i8, i8 -> i8"] + step(1, "add", "%r1"))
@@ -350,12 +352,13 @@ fixed += comb(["%b1"], ["%a2"], step(170, "xor"))
 fixed += ["    pyc.assign %wb, %b1 : i8",
           "    %ws1 = pyc.wire {pyc.name = " + chr(34) + "ws1" + chr(34) + "} : i8"]
 fixed += comb(["%s0"], ["%b1"], step(2, "add"))
-fixed += ["    %o, %unused = pyc.instance %s0, %ws1 {callee = @comb_word_dispatch_child, "
-          "name = " + chr(34) + "u_child" + chr(34) + "} : (i8, i8) -> (i8, i8)"]
+fixed += ["    %o, %unused = pyc.instance %s0, %ws1, %k8 {callee = @comb_word_dispatch_child, "
+          "name = " + chr(34) + "u_child" + chr(34) + "} : (i8, i8, i8) -> (i8, i8)"]
 fixed += comb(["%s1"], ["%o"], step(51, "xor"))
 fixed += ["    pyc.assign %ws1, %s1 : i8"]
 fixed += chains(N)
-fixed += ["    return %a1, %b1, %o, %x39, %y39 : i8, i8, i8, i8, i8", "  }", "}"]
+fixed += ["    return %a1, %b1, %o, %s1, %x39, %y39, %k70, %k130 "
+          ": i8, i8, i8, i8, i8, i8, i70, i130", "  }", "}"]
 topo = [hdr,
         "  func.func @comb_word_dispatch(%p: i8, %q: i8) -> (i8, i8) "
         + attrs("comb_word_dispatch", ["p", "q"], ["x39", "y39"], 0) + " {"]
@@ -388,7 +391,7 @@ echo "ok comb word dispatch behavior"
 # must hand it to the next pass so the pass limit aborts instead of a hang.
 word_wake="${word_dir}/self_wake"
 mkdir -p "${word_wake}"
-sed 's/case 6: eval_comb_6(); break;/case 6: eval_comb_6(); _pyc_comb_dirty.mark(6u); break;/' \
+sed 's/case 6: _pyc_comb_dirty.take(6u); eval_comb_6(); break;/case 6: _pyc_comb_dirty.take(6u); eval_comb_6(); _pyc_comb_dirty.mark(6u); break;/' \
   "${word_fixed}/comb_word_dispatch.cpp" > "${word_wake}/comb_word_dispatch.cpp"
 test "$(grep -c '_pyc_comb_dirty.mark(6u)' "${word_wake}/comb_word_dispatch.cpp")" -eq 1
 "${CXX}" -std=c++17 -O0 -DFIXED_POINT=1 \
@@ -414,6 +417,40 @@ test "$(grep -c 'switch (__builtin_ctzll(_pyc_bits))' "${word_cpp}")" -eq 3
 test "$(grep -c '& _pyc_rest' "${word_cpp}")" -eq 6
 test "$(grep -c 'if (_pyc_comb_dirty.test(3u))' "${word_cpp}")" -eq 2
 test "$(grep -c 'if (_pyc_comb_dirty.test(' "${word_cpp}")" -eq 83
+# eval_comb_pass() assigns the three constants once ahead of the passes, the
+# run members and the singleton take their dirty bit in the dispatcher, and
+# only the polled combs a1, x0, y0 take it at entry to poll their inputs (the
+# child's out comb polls its ports the same way).
+word_pass="$(sed -n '/^  inline void eval_comb_pass() {$/,/^  }$/p' "${word_cpp}")"
+test "$(printf '%s\n' "${word_pass}" | sed -n '2,4p' | grep -c 'pyc_constant_[0-9]* = pyc::cpp::Wire<')" -eq 3
+printf '%s\n' "${word_pass}" | sed -n '5p' | grep -q '^    for (unsigned _pyc_iter = 0; ; ++_pyc_iter) {$'
+test "$(printf '%s\n' "${word_pass}" | grep -c 'pyc_constant_')" -eq 3
+test "$(printf '%s\n' "${word_pass}" | grep -c '_pyc_comb_dirty.take([0-9]*u); eval_comb_')" -eq 80
+test "$(printf '%s\n' "${word_pass}" | grep -c '^      _pyc_comb_dirty.take([0-9]*u);$')" -eq 1
+test "$(printf '%s\n' "${word_pass}" | grep -c '^    eval_comb_[0-9]*();$')" -eq 3
+test "$(grep -c 'bool _pyc_comb_inputs_changed = _pyc_comb_dirty.take(' "${word_cpp}")" -eq 4
+if grep -q '_pyc_comb_should_eval' "${word_cpp}"; then
+  echo "fail: a dispatched comb still takes its own dirty bit at entry" >&2
+  exit 1
+fi
+# The fixpoint loop runs the comb pass only after a primitive group changed;
+# without that pass s1 (inst.out ^ 51) stays stale after the instance fires.
+word_fix="$(sed -n '/^  inline void eval_fixpoint_fallback_path() {$/,/^  }$/p' "${word_cpp}")"
+test "$(printf '%s\n' "${word_fix}" | grep -n 'break;\|eval_comb_pass();' | cut -d: -f1 | tr '\n' ' ')" = "5 6 "
+word_nopass="${word_dir}/no_prim_pass"
+mkdir -p "${word_nopass}"
+sed 's/if (!_pyc_prim_changed) break;/break;/' "${word_fixed}/comb_word_dispatch.cpp" \
+  > "${word_nopass}/comb_word_dispatch.cpp"
+test "$(grep -c '^      break;$' "${word_nopass}/comb_word_dispatch.cpp")" -eq 1
+"${CXX}" -std=c++17 -O0 -DFIXED_POINT=1 \
+  -DDUT_CPP='"comb_word_dispatch.cpp"' -DDUT_NAME=comb_word_dispatch \
+  -I"${word_nopass}" -I"${ROOT}/.pycircuit_out/toolchain/install/include" \
+  "${word_driver}" -o "${word_nopass}/run"
+rc=0
+"${word_nopass}/run" >"${word_nopass}/run.out" 2>&1 || rc=$?
+test "${rc}" -eq 1
+grep -q 'gate: s1' "${word_nopass}/run.out"
+echo "ok comb pass slim structure"
 # Topological module: x and y chains split into two runs per dirty word.
 word_cpp="${word_topo}/comb_word_dispatch.cpp"
 test "$(grep -c 'if (!_pyc_comb_dirty.wordClean(' "${word_cpp}")" -eq 4
