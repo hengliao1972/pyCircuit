@@ -1068,20 +1068,22 @@ static void collectFanoutWordMasks(
 static void emitMetadataCombFanout(
     Value value, llvm::raw_ostream &os, const EmissionSchedule &schedule,
     const llvm::DenseMap<Operation *, unsigned> &combIndices, NameTable &nt,
-    llvm::StringRef indent = "      ", bool deferredWake = false) {
+    llvm::StringRef indent = "      ", bool deferredWake = false,
+    llvm::StringRef guard = {}) {
   llvm::SmallVector<std::pair<unsigned, uint64_t>> wordMasks;
   collectFanoutWordMasks(value, schedule, combIndices, wordMasks);
   if (wordMasks.empty())
     return;
+  const std::string guarded = guard.empty() ? "" : " & " + guard.str();
   if (wordMasks.size() == 1) {
     // Single fanout word: mark it directly instead of a loop over a table.
     const auto &wm = wordMasks.front();
     if (deferredWake)
       os << indent << "_pyc_wake[" << wm.first << "u] |= 0x"
-         << llvm::utohexstr(wm.second) << "ull;\n";
+         << llvm::utohexstr(wm.second) << "ull" << guarded << ";\n";
     else
       os << indent << "_pyc_comb_dirty.markWordUnchecked(" << wm.first
-         << "u, 0x" << llvm::utohexstr(wm.second) << "ull);\n";
+         << "u, 0x" << llvm::utohexstr(wm.second) << "ull" << guarded << ");\n";
     return;
   }
   std::string fanoutName = "_pyc_direct_fanout_" + sanitizeId(nt.get(value));
@@ -1093,9 +1095,10 @@ static void emitMetadataCombFanout(
   os << "}};\n";
   os << indent << "for (const auto &[_pyc_w, _pyc_m] : " << fanoutName << ")\n";
   if (deferredWake)
-    os << indent << "  _pyc_wake[_pyc_w] |= _pyc_m;\n";
+    os << indent << "  _pyc_wake[_pyc_w] |= _pyc_m" << guarded << ";\n";
   else
-    os << indent << "  _pyc_comb_dirty.markWordUnchecked(_pyc_w, _pyc_m);\n";
+    os << indent << "  _pyc_comb_dirty.markWordUnchecked(_pyc_w, _pyc_m" << guarded
+       << ");\n";
 }
 
 static bool isDirtyDrivenInput(Value input) {
@@ -1176,10 +1179,12 @@ using LaneMarkTable =
     llvm::DenseMap<std::pair<unsigned, unsigned>, llvm::SmallVector<LaneMark>>;
 
 static void emitLaneMarks(const llvm::SmallVector<LaneMark> &marks,
-                          llvm::raw_ostream &os, llvm::StringRef indent) {
+                          llvm::raw_ostream &os, llvm::StringRef indent,
+                          llvm::StringRef guard = {}) {
+  const std::string guarded = guard.empty() ? "" : " & " + guard.str();
   for (const LaneMark &m : marks)
     os << indent << m.array << "[" << m.word << "u] |= 0x"
-       << llvm::utohexstr(m.mask) << "ull;\n";
+        << llvm::utohexstr(m.mask) << "ull" << guarded << ";\n";
 }
 
 static void emitCombResultPublish(
@@ -1190,11 +1195,15 @@ static void emitCombResultPublish(
   Value result = comb.getResult(resultIndex);
   std::string resultName = nt.get(result);
   const std::string &candName = nt.get(candidate);
-  os << "    if (" << resultName << " != " << candName << ") {\n";
+  // Branchless publish: the change mask gates every mark instead of a branch.
+  os << "    {\n";
+  os << "      const std::uint64_t _pyc_ch = 0 - static_cast<std::uint64_t>("
+     << resultName << " != " << candName << ");\n";
   os << "      " << resultName << " = " << candName << ";\n";
-  emitMetadataCombFanout(result, os, schedule, combIndices, nt);
+  emitMetadataCombFanout(result, os, schedule, combIndices, nt, "      ", false,
+                          "_pyc_ch");
   if (laneMarks)
-    emitLaneMarks(*laneMarks, os, "      ");
+    emitLaneMarks(*laneMarks, os, "      ", "_pyc_ch");
   os << "    }\n";
 }
 
