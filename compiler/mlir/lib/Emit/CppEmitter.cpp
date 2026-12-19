@@ -5105,25 +5105,30 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
                        ")::kOutDataChanged",
                    fifo.getOutData());
   }
+  // A memory with nothing staged by the edge publishes nothing at commit.
   for (auto mem : asyncMemNMs) {
     std::string key = asyncMemNMInstName.lookup(mem.getOperation());
     std::string changed = "_pyc_commit_changed_" + key;
-    os << "    const auto " << changed << " = " << key
+    os << "    if (" << key << "->has_pending()) {\n";
+    os << "      const auto " << changed << " = " << key
        << "->tick_commit();\n";
     for (auto [i, rd] : llvm::enumerate(mem.getRdatas()))
       emitCommitWake(changed + " & (std::remove_reference_t<decltype(*" + key +
                          ")>::change_mask_t{1} << " + std::to_string(i) + ")",
-                     rd);
+                     rd, "      ");
+    os << "    }\n";
   }
   for (auto mem : syncMemNMs) {
     std::string key = syncMemNMInstName.lookup(mem.getOperation());
     std::string changed = "_pyc_commit_changed_" + key;
-    os << "    const auto " << changed << " = " << key
+    os << "    if (" << key << "->has_pending()) {\n";
+    os << "      const auto " << changed << " = " << key
        << "->tick_commit();\n";
     for (auto [i, rd] : llvm::enumerate(mem.getRdatas()))
       emitCommitWake(changed + " & (std::remove_reference_t<decltype(*" + key +
                          ")>::change_mask_t{1} << " + std::to_string(i) + ")",
-                     rd);
+                     rd, "      ");
+    os << "    }\n";
   }
   for (auto fifo : asyncFifos) {
     std::string key = nt.get(fifo.getInReady()) + "_inst";

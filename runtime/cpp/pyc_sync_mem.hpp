@@ -107,6 +107,18 @@ public:
     }
   }
 
+  // True between the edge that staged a write or a read and the commit
+  // applying it.
+  bool has_pending() const {
+    for (unsigned k = 0; k < WPorts; ++k)
+      if (pendingWrite[k])
+        return true;
+    for (unsigned i = 0; i < RPorts; ++i)
+      if (pendingRead[i])
+        return true;
+    return false;
+  }
+
   // Bit i reports a semantic change on read port i.
   change_mask_t tick_commit() {
     change_mask_t changed = 0;
