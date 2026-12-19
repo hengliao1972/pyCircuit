@@ -263,11 +263,12 @@ CPP
   "${primitive_dir}/driver.cpp" -o "${OUT}/run_primitives"
 "${OUT}/run_primitives"
 # Only inputs that can change keep a tick snapshot: the fast clock is covered
-# by the module edge check, one guard per clocked primitive: the rising edge
-# refreshes them, the falling edge still reaches the primitive; the fifo, which
-# steps per call, keeps the refresh on both edges.
-test "$(grep -c 'if (_pyc_rise_edge | !' "${primitive_cpp}")" -eq 5
-test "$(grep -c '} else if (_pyc_fall_edge) {' "${primitive_cpp}")" -eq 5
+# by the module edge check. The primitives that sample at the edges share one
+# edge guard and keep no snapshot; the async fifo (a second clock domain) and
+# the fifo (steps per call) keep their polls.
+test "$(grep -c 'if (_pyc_rise_edge | _pyc_fall_edge) {' "${primitive_cpp}")" -eq 1
+test "$(grep -c 'if (_pyc_rise_edge | !' "${primitive_cpp}")" -eq 1
+test "$(grep -c '} else if (_pyc_fall_edge) {' "${primitive_cpp}")" -eq 1
 test "$(grep -c 'if (_pyc_rise_edge | _pyc_fall_edge | !' "${primitive_cpp}")" -eq 1
 if grep -q '_tick_input_[0-9]* != pyc_constant_' "${primitive_cpp}"; then
   echo "fail: constant tick input still polled" >&2

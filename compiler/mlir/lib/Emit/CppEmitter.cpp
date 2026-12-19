@@ -2638,6 +2638,9 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   auto isFastClockInput = [&](Value operand) {
     return fastEdge && nt.get(operand) == fastClkName;
   };
+  auto onFastClock = [&](OperandRange operands) {
+    return llvm::any_of(operands, isFastClockInput);
+  };
   auto tickSnapshotInputs = [&](OperandRange operands) {
     llvm::SmallVector<unsigned> inputs;
     for (auto [index, operand] : llvm::enumerate(operands))
@@ -2648,7 +2651,11 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     return inputs;
   };
   auto emitTickSnapshotDecls = [&](llvm::StringRef key,
-                                   OperandRange operands) {
+                                   OperandRange operands, bool samplesAtEdges) {
+    // A primitive that samples at the edges of the fast clock reads the
+    // wires there and never between the edges, so it keeps no snapshots.
+    if (samplesAtEdges && onFastClock(operands))
+      return;
     os << "  bool " << key << "_tick_inputs_valid = false;\n";
     for (unsigned index : tickSnapshotInputs(operands))
       os << "  " << cppType(operands[index].getType()) << " " << key
@@ -2656,22 +2663,23 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   };
   os << "\n  // State-source snapshots used by dirty tick.\n";
   for (auto r : regs)
-    emitTickSnapshotDecls(nt.get(r.getQ()) + "_inst", r->getOperands());
+    emitTickSnapshotDecls(nt.get(r.getQ()) + "_inst", r->getOperands(),
+                          /*samplesAtEdges=*/true);
   for (auto fifo : fifos)
     emitTickSnapshotDecls(nt.get(fifo.getInReady()) + "_inst",
-                          fifo->getOperands());
+                          fifo->getOperands(), /*samplesAtEdges=*/false);
   for (auto mem : asyncMemNMs)
     emitTickSnapshotDecls(asyncMemNMInstName.lookup(mem.getOperation()),
-                          mem->getOperands());
+                          mem->getOperands(), /*samplesAtEdges=*/true);
   for (auto mem : syncMemNMs)
     emitTickSnapshotDecls(syncMemNMInstName.lookup(mem.getOperation()),
-                          mem->getOperands());
+                          mem->getOperands(), /*samplesAtEdges=*/true);
   for (auto fifo : asyncFifos)
     emitTickSnapshotDecls(nt.get(fifo.getInReady()) + "_inst",
-                          fifo->getOperands());
+                          fifo->getOperands(), /*samplesAtEdges=*/false);
   for (auto sync : cdcSyncs)
     emitTickSnapshotDecls(nt.get(sync.getOut()) + "_inst",
-                          sync->getOperands());
+                          sync->getOperands(), /*samplesAtEdges=*/true);
   os << "\n";
 
   os << "  bool _pyc_sim_fast_enable = false;\n";
@@ -4837,7 +4845,29 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
                            os << indent << key << ".tick_sample();\n";
                          });
   }
+  // Primitives that sample at the edges of the fast clock share one edge
+  // guard: each reads only its own wires and state, so their order is free.
+  llvm::SmallVector<std::string> edgeTicks;
+  for (auto mem : asyncMemNMs)
+    if (onFastClock(mem->getOperands()))
+      edgeTicks.push_back(asyncMemNMInstName.lookup(mem.getOperation()) +
+                          "->tick_sample();");
+  for (auto mem : syncMemNMs)
+    if (onFastClock(mem->getOperands()))
+      edgeTicks.push_back(syncMemNMInstName.lookup(mem.getOperation()) +
+                          "->tick_sample();");
+  for (auto sync : cdcSyncs)
+    if (onFastClock(sync->getOperands()))
+      edgeTicks.push_back(nt.get(sync.getOut()) + "_inst.tick_sample();");
+  if (!edgeTicks.empty()) {
+    os << "    if (_pyc_rise_edge | _pyc_fall_edge) {\n";
+    for (const std::string &tick : edgeTicks)
+      os << "      " << tick << "\n";
+    os << "    }\n";
+  }
   for (auto mem : asyncMemNMs) {
+    if (onFastClock(mem->getOperands()))
+      continue;
     std::string key = asyncMemNMInstName.lookup(mem.getOperation());
     emitStateTickCompute(false, key, mem->getOperands(), "    ",
                          [&](llvm::StringRef indent) {
@@ -4845,6 +4875,8 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
                          });
   }
   for (auto mem : syncMemNMs) {
+    if (onFastClock(mem->getOperands()))
+      continue;
     std::string key = syncMemNMInstName.lookup(mem.getOperation());
     emitStateTickCompute(false, key, mem->getOperands(), "    ",
                          [&](llvm::StringRef indent) {
@@ -4859,6 +4891,8 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
                          });
   }
   for (auto sync : cdcSyncs) {
+    if (onFastClock(sync->getOperands()))
+      continue;
     std::string key = nt.get(sync.getOut()) + "_inst";
     emitStateTickCompute(false, key, sync->getOperands(), "    ",
                          [&](llvm::StringRef indent) {
