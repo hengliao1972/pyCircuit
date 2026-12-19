@@ -1199,6 +1199,25 @@ static void emitCombResultPublish(
   Value result = comb.getResult(resultIndex);
   std::string resultName = nt.get(result);
   const std::string &candName = nt.get(candidate);
+  llvm::SmallVector<std::pair<unsigned, std::uint64_t>> fanout;
+  collectFanoutWordMasks(result, schedule, combIndices, fanout);
+  if (fanout.size() + (laneMarks ? laneMarks->size() : 0) == 1) {
+    // One mark: the comparison selects the mask itself, so there is no change
+    // mask for the scheduler to defer and spill behind other publishes.
+    os << "    ";
+    if (!fanout.empty())
+      os << "_pyc_comb_dirty.markWordUnchecked(" << fanout.front().first
+         << "u, (";
+    else
+      os << laneMarks->front().array << "[" << laneMarks->front().word
+         << "u] |= ((";
+    os << resultName << " != " << candName << ") ? 0x"
+       << llvm::utohexstr(fanout.empty() ? laneMarks->front().mask
+                           : fanout.front().second)
+       << "ull : 0ull);\n";
+    os << "    " << resultName << " = " << candName << ";\n";
+    return;
+  }
   // Branchless publish: the change mask gates every mark instead of a branch.
   os << "    {\n";
   os << "      const std::uint64_t _pyc_ch = 0 - static_cast<std::uint64_t>("
