@@ -321,8 +321,9 @@ public:
           const unsigned lane =
               w * 64 + static_cast<unsigned>(__builtin_ctzll(bits));
           bits &= bits - 1;
-          for (unsigned k = offsets[lane]; k != offsets[lane + 1]; ++k)
-            comb.markWordUnchecked(entries[k].first, entries[k].second);
+          for (const auto *k = entries + offsets[lane], *e = entries + offsets[lane + 1];
+               k != e; ++k)
+            comb.markWordUnchecked(k->first, k->second);
         }
       }
     }
@@ -335,8 +336,9 @@ public:
       while (bits != 0) {
         const unsigned lane = static_cast<unsigned>(__builtin_ctzll(bits));
         bits &= bits - 1;
-        for (unsigned k = offsets[lane]; k != offsets[lane + 1]; ++k)
-          comb.markWordUnchecked(entries[k].first, entries[k].second);
+        for (const auto *k = entries + offsets[lane], *e = entries + offsets[lane + 1];
+             k != e; ++k)
+          comb.markWordUnchecked(k->first, k->second);
       }
     }
   };
@@ -369,11 +371,19 @@ public:
 
   // One body for every fused loop in the generated tick table. A loop without
   // comb fanout has no marks to honor and commits all lanes directly.
-  template <typename Comb> void fused_commit(Comb &comb) {
+  template <typename Comb>
+  __attribute__((always_inline)) inline void fused_commit(Comb &comb) {
     if (__builtin_expect(single_, 1)) {
       fused_commit_one(comb);
       return;
     }
+    fused_commit_many(comb);
+  }
+
+  // The multi-lane walk: cold (a handful of loops per design) and kept out of
+  // the inlined body above.
+  template <typename Comb>
+  __attribute__((noinline, cold)) void fused_commit_many(Comb &comb) {
     if (fusedWake_.entries == nullptr) {
       direct_commit();
       return;
@@ -426,7 +436,8 @@ public:
   // One-lane shape of fused_commit(): the same update as the walk above with
   // the lane set fixed to lane 0, so a visit touches neither the lane tables
   // nor the dirty bitmap.
-  template <typename Comb> void fused_commit_one(Comb &comb) {
+  template <typename Comb>
+  __attribute__((always_inline)) inline void fused_commit_one(Comb &comb) {
     const bool r = rst_->toBool();
     const bool go = r | en_->toBool();
     const bool fanout = marks0_ != nullptr;
