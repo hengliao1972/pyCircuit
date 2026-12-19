@@ -1211,6 +1211,39 @@ static void emitCombResultPublish(
   os << "    }\n";
 }
 
+// Emit the ops inside `block` that `root` depends on and that are not
+// emitted yet, producers first, so a value is defined right before first use.
+static LogicalResult emitCombCone(
+    Value root, Block &block, llvm::DenseSet<Operation *> &emitted,
+    llvm::raw_ostream &os, NameTable &nt, CppEmitterPlacementState &placement,
+    const llvm::DenseMap<int64_t, llvm::SmallVector<pyc::DelayLineOp>>
+        *delayLoopLines,
+    llvm::StringRef structName) {
+  llvm::SmallVector<std::pair<Operation *, bool>> work;
+  auto visit = [&](Value v) {
+    Operation *def = v.getDefiningOp();
+    if (def && def->getBlock() == &block && !emitted.count(def))
+      work.emplace_back(def, false);
+  };
+  visit(root);
+  while (!work.empty()) {
+    auto [op, ready] = work.pop_back_val();
+    if (emitted.count(op))
+      continue;
+    if (!ready) {
+      work.emplace_back(op, true);
+      for (Value in : llvm::reverse(op->getOperands()))
+        visit(in);
+      continue;
+    }
+    emitted.insert(op);
+    if (failed(emitCombAssign(*op, os, nt, &placement, delayLoopLines,
+                              structName)))
+      return failure();
+  }
+  return success();
+}
+
 static LogicalResult emitCombMethod(pyc::CombOp comb,
                                     llvm::raw_ostream &os,
                                     NameTable &nt,
@@ -1298,10 +1331,6 @@ static LogicalResult emitCombMethod(pyc::CombOp comb,
   os << "  inline void " << methodName << "() {\n";
   placement.beginMethod(methodName);
   emitCombInputGuard(comb, os, nt, idx);
-  for (Operation *op : combOps) {
-    if (failed(emitCombAssign(*op, os, nt, &placement, delayLoopLines, structName)))
-      return failure();
-  }
 
   auto y = dyn_cast_or_null<pyc::YieldOp>(b.getTerminator());
   if (!y)
@@ -1309,7 +1338,15 @@ static LogicalResult emitCombMethod(pyc::CombOp comb,
   if (y.getNumOperands() != comb.getNumResults())
     return comb.emitError("pyc.yield operand count must match pyc.comb results");
 
+  // Each result is published right after its cone; live ranges stay short.
+  for (Operation *op : combOps)
+    for (Value r : op->getResults())
+      nt.get(r);
+  llvm::DenseSet<Operation *> emitted;
   for (auto [i, v] : llvm::enumerate(y.getOperands())) {
+    if (failed(emitCombCone(v, b, emitted, os, nt, placement, delayLoopLines,
+                            structName)))
+      return failure();
     const llvm::SmallVector<LaneMark> *resultMarks = nullptr;
     if (laneMarks) {
       auto it = laneMarks->find({idx, static_cast<unsigned>(i)});
@@ -1318,6 +1355,12 @@ static LogicalResult emitCombMethod(pyc::CombOp comb,
     }
     emitCombResultPublish(comb, static_cast<unsigned>(i), v, os, nt,
                           schedule, combIndices, resultMarks);
+  }
+  for (Operation *op : combOps) {
+    if (emitted.count(op))
+      continue;
+    if (failed(emitCombAssign(*op, os, nt, &placement, delayLoopLines, structName)))
+      return failure();
   }
   os << "  }\n\n";
   return success();
