@@ -250,45 +250,48 @@ public:
     return dirty_;
   }
 
+  // Writes lane i back from srcs[i]; returns whether q changed.
+  static bool commit_lane(const std::uint64_t *const *srcs,
+                          std::uint64_t *const *qp, const unsigned *laneWords,
+                          std::size_t i) {
+    const std::uint64_t *const src = srcs[i];
+    std::uint64_t *const q = qp[i];
+    if (laneWords[i] == 1) {
+      const bool changed = q[0] != src[0];
+      q[0] = src[0];
+      return changed;
+    }
+    bool changed = false;
+    for (unsigned k = 0; k < laneWords[i]; ++k) {
+      changed |= q[k] != src[k];
+      q[k] = src[k];
+    }
+    return changed;
+  }
+
   // Fused single-phase commit driven from a generated table: tick_sample walks
   // one array of loops instead of emitting one gate/mark/commit block per loop.
   struct FusedWake {
     const unsigned *offsets = nullptr;  // lane prefix bounds, entries[lane] range
     const std::pair<unsigned, std::uint64_t> *entries = nullptr;
-    unsigned words = 0;      // mark and dirty words
+    unsigned words = 0;      // mark words
     std::uint64_t valid = 0; // lane bits in the last mark word
 
-    // Same consuming contract as FusedLaneWake::apply, with the table shape
-    // carried at run time instead of as template arguments.
-    template <typename Comb>
-    void apply(std::vector<std::uint64_t> &dirty, Comb &comb) const {
-      for (unsigned w = 0; w < words; ++w) {
-        std::uint64_t bits =
-            dirty[w] & (w + 1 == words ? valid : ~std::uint64_t{0});
-        dirty[w] = 0;
-        while (bits != 0) {
-          const unsigned lane =
-              w * 64 + static_cast<unsigned>(__builtin_ctzll(bits));
-          bits &= bits - 1;
-          for (const auto *k = entries + offsets[lane], *e = entries + offsets[lane + 1];
-               k != e; ++k)
-            comb.markWordUnchecked(k->first, k->second);
-        }
-      }
-    }
+    // First fanout entry of one lane and the range of the entries behind
+    // it, which few lanes have.
+    struct Head {
+      unsigned word;
+      std::uint64_t mask;
+      const std::pair<unsigned, std::uint64_t> *rest, *end;
+    };
 
-    // One-word shape: no word loop, no tail-mask select.
+    // Marks the fanout words of one lane whose q changed.
     template <typename Comb>
-    void apply_one(std::vector<std::uint64_t> &dirty, Comb &comb) const {
-      std::uint64_t bits = dirty[0] & valid;
-      dirty[0] = 0;
-      while (bits != 0) {
-        const unsigned lane = static_cast<unsigned>(__builtin_ctzll(bits));
-        bits &= bits - 1;
-        for (const auto *k = entries + offsets[lane], *e = entries + offsets[lane + 1];
-             k != e; ++k)
-          comb.markWordUnchecked(k->first, k->second);
-      }
+    __attribute__((always_inline)) inline void wake(const Head &head,
+                                                    Comb &comb) const {
+      comb.markWordUnchecked(head.word, head.mask);
+      for (const auto *k = head.rest, *e = head.end; k != e; ++k)
+        comb.markWordUnchecked(k->first, k->second);
     }
   };
 
@@ -316,6 +319,17 @@ public:
       wake0End_ = wakeEntries + wakeOffsets[1];
       always0_ = alwaysCount != 0;
     }
+    if (!single_ && wakeEntries != nullptr) {
+      wakeHeads_.resize(q_.size());
+      for (std::size_t i = 0; i < q_.size(); ++i) {
+        FusedWake::Head head{0u, 0, nullptr, nullptr};
+        const unsigned begin = wakeOffsets[i];
+        if (begin != wakeOffsets[i + 1])
+          head = {wakeEntries[begin].first, wakeEntries[begin].second,
+                  wakeEntries + begin + 1, wakeEntries + wakeOffsets[i + 1]};
+        wakeHeads_[i] = head;
+      }
+    }
   }
 
   // One body for every fused loop in the generated tick table. A loop without
@@ -329,51 +343,52 @@ public:
     fused_commit_many(comb);
   }
 
-  // The multi-lane walk: cold (a handful of loops per design) and kept out of
-  // the inlined body above.
+  // The multi-lane walk, kept out of the inlined body above.
   template <typename Comb>
-  __attribute__((noinline, cold)) void fused_commit_many(Comb &comb) {
+  __attribute__((noinline)) void fused_commit_many(Comb &comb) {
     if (fusedWake_.entries == nullptr) {
       direct_commit();
       return;
     }
     const bool r = rst_->toBool();
     const bool go = r | en_->toBool();
-    const bool full = fusedStale_ || r;
+    clkPrev_ = true;
     if (go) {
-      // Nearly every fused loop fits one mark word; keep that shape free of
-      // loops (and of the libc memset a variable-length clear compiles to).
-      if (fusedWake_.words == 1) {
-        if (full) {
-          fusedMarks_[0] = fusedWake_.valid;
-        } else {
-          for (unsigned i = 0; i < fusedAlwaysCount_; ++i)
-            fusedMarks_[0] |= fusedAlways_[i].second;
-        }
-        fusedWake_.apply_one(direct_commit_marked(fusedMarks_, 1), comb);
-        fusedMarks_[0] = 0;
+      // A stale loop or a reset selects every lane; otherwise the
+      // always-marked lanes join the marks set since the last visit.
+      if (fusedStale_ || r) {
+        for (unsigned w = 0; w + 1 < fusedWake_.words; ++w)
+          fusedMarks_[w] = ~std::uint64_t{0};
+        fusedMarks_[fusedWake_.words - 1] = fusedWake_.valid;
       } else {
-        if (full) {
-          for (unsigned w = 0; w + 1 < fusedWake_.words; ++w)
-            fusedMarks_[w] = ~std::uint64_t{0};
-          fusedMarks_[fusedWake_.words - 1] = fusedWake_.valid;
-        } else {
-          for (unsigned i = 0; i < fusedAlwaysCount_; ++i)
-            fusedMarks_[fusedAlways_[i].first] |= fusedAlways_[i].second;
-        }
-        fusedWake_.apply(direct_commit_marked(fusedMarks_, fusedWake_.words),
-                         comb);
-        for (unsigned w = 0; w < fusedWake_.words; ++w)
-          fusedMarks_[w] = 0;
+        for (unsigned i = 0; i < fusedAlwaysCount_; ++i)
+          fusedMarks_[fusedAlways_[i].first] |= fusedAlways_[i].second;
       }
+      // One pass over the mark words: every marked lane is written back from
+      // its next value and wakes its fanout at once, in place of the dirty
+      // bitmap round trip. The marks carry real lane bits only (the emitter
+      // fills the last mark word with the lane tail mask), so no set bit can
+      // index past q_.size().
+      const std::uint64_t *const *const srcs = r ? init_.data() : d_.data();
+      std::uint64_t *const *const qp = q_.data();
+      const unsigned *const laneWords = words_.data();
+      unsigned base = 0;
+      for (unsigned w = 0; w < fusedWake_.words; ++w, base += 64) {
+        std::uint64_t bits = fusedMarks_[w];
+        fusedMarks_[w] = 0;
+        while (bits != 0) {
+          const unsigned bit = static_cast<unsigned>(__builtin_ctzll(bits));
+          bits &= bits - 1;
+          const std::size_t i = base + bit;
+          if (commit_lane(srcs, qp, laneWords, i))
+            fusedWake_.wake(wakeHeads_[i], comb);
+        }
+      }
+      mark_pending(1);
     } else {
-      direct_commit();
-      if (fusedWake_.words == 1) {
-        fusedMarks_[0] = 0;
-      } else {
-        for (unsigned w = 0; w < fusedWake_.words; ++w)
-          fusedMarks_[w] = 0;
-      }
+      for (unsigned w = 0; w < fusedWake_.words; ++w)
+        fusedMarks_[w] = 0;
+      mark_pending(0);
     }
     fusedStale_ = !go || r;
     // Lanes a consumer bound via lane_pending() need the write-intent flags
@@ -584,6 +599,7 @@ private:
   const std::pair<unsigned, std::uint64_t> *fusedAlways_ = nullptr;
   unsigned fusedAlwaysCount_ = 0;
   FusedWake fusedWake_{};
+  std::vector<FusedWake::Head> wakeHeads_;  // per lane, set by set_fused_commit
 };
 
 // Width-erased DelayLoop: lanes of different widths share one loop (the
