@@ -4266,6 +4266,19 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     // summary. Keep the conservative child input cache/eval, then publish each
     // output independently and wake only its local direct-comb users.
     os << "    bool _pyc_inst_output_changed = false;\n";
+    // With the cache on, a child that was not re-evaluated has not written
+    // its output ports since the last sweep: a parent writes only a child's
+    // inputs, and only the child's eval() writes its outputs. Every compare
+    // below would come out equal, so return before the sweep. The parallel
+    // build's helper is safe to leave early as well: its caller zero-initialises
+    // _pyc_wake and merges only nonzero words. The no-cache build always
+    // re-evaluates and has no changedFlag, so it keeps the sweep.
+    os << "    #ifndef PYC_DISABLE_INSTANCE_EVAL_CACHE\n";
+    os << "    if (!" << changedFlag << ") {\n";
+    os << "      _pyc_inst_changed = false;\n";
+    os << "      return false;\n";
+    os << "    }\n";
+    os << "    #endif\n";
     for (unsigned i = 0; i < inst.getNumResults(); ++i) {
       Value result = inst.getResult(i);
       std::string resultName = nt.get(result);

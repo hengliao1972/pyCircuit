@@ -405,6 +405,19 @@ if grep -q '_pyc_comb_1_input_1' "${word_cpp}"; then
   exit 1
 fi
 grep -q '(_pyc_comb_1_input_0 != a)' "${word_cpp}"
+test "$(grep -c '^    pyc_comb_[0-9]* = pyc_[a-z]*_[0-9]*;$' "${word_cpp}")" -eq 6
+# The child instance's output sweep is gated on a cache miss: a child that was
+# not re-evaluated has not written its outputs, so every compare would be
+# equal. The early return sits between the input cache (#endif of its block)
+# and the first output compare, and is compiled out in the no-cache build.
+child_helper="$(sed -n '/^  inline bool eval_instance_cached_0() {$/,/^  }$/p' "${word_cpp}" | head -n 80)"
+printf '%s\n' "${child_helper}" | grep -q '^    #ifndef PYC_DISABLE_INSTANCE_EVAL_CACHE$'
+printf '%s\n' "${child_helper}" | grep -q '^    if (!u_child__inst_eval_cache_changed) {$'
+printf '%s\n' "${child_helper}" | grep -A2 '^    if (!u_child__inst_eval_cache_changed) {$' | grep -q '^      return false;$'
+# The gate must precede the sweep, not sit inside it.
+gate_line="$(printf '%s\n' "${child_helper}" | grep -n '^    if (!u_child__inst_eval_cache_changed) {$' | cut -d: -f1)"
+sweep_line="$(printf '%s\n' "${child_helper}" | grep -n 'pyc_instance_[0-9]* != u_child__inst->' | head -n 1 | cut -d: -f1)"
+test -n "${gate_line}" && test -n "${sweep_line}" && test "${gate_line}" -lt "${sweep_line}"
 if grep -q '_pyc_comb_should_eval' "${word_cpp}"; then
   echo "fail: a dispatched comb still takes its own dirty bit at entry" >&2
   exit 1
