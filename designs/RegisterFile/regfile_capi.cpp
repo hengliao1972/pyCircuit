@@ -173,14 +173,14 @@ void rf_run_bench(SimContext *c, uint64_t n_cycles) {
 
         // Posedge
         dut.clk = Wire<1>(1u);
-        dut.tick();
+        dut.tick_sample();
 
         // Post-posedge combinational settle
         dut.eval();
 
         // Negedge — lightweight: just update clkPrev on all registers
         dut.clk = Wire<1>(0u);
-        dut.tick();
+        dut.tick_sample();
 
         c->cycle++;
     }
@@ -240,7 +240,7 @@ void rf_run_bench_cd(SimContext *c, uint64_t n_cycles, uint32_t active_pct) {
 
         // Posedge
         dut.clk = Wire<1>(1u);
-        dut.tick();
+        dut.tick_sample();
 
         // Post-posedge settle (registers may have changed, must re-eval)
         dut.eval();
@@ -248,7 +248,7 @@ void rf_run_bench_cd(SimContext *c, uint64_t n_cycles, uint32_t active_pct) {
 
         // Negedge
         dut.clk = Wire<1>(0u);
-        dut.tick();
+        dut.tick_sample();
 
         c->cycle++;
     }
