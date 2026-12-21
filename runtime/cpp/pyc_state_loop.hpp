@@ -117,6 +117,12 @@ public:
       init0_ = init_[0];
       words0_ = words_[0];
     }
+    n_ = q_.size();
+    pendingBase_ = pendingLanes_.data();
+    pendingCount_ = pendingLanes_.size();
+    oneWord_ = n_ >= 1 && n_ <= 64;
+    for (std::size_t i = 0; oneWord_ && i < n_; ++i)
+      oneWord_ = words_[i] == 1;
   }
 
   std::size_t size() const { return q_.size(); }
@@ -200,46 +206,21 @@ public:
   // Tick-fuse single-phase update: consumed (and cleared) by the wake walk
   // (FusedLaneWake/FlatLaneWake::apply) — see commit().
   std::vector<std::uint64_t> &direct_commit() {
-    const std::size_t n = q_.size();
     clkPrev_ = true;
     // One control read per loop; a disabled edge skips the whole lane walk
     // (qNext keeps its last value, exactly as a per-lane `continue` would).
     const bool r = rst_->toBool();
-    const bool go = r | en_->toBool();
-    if (go) {
-      const std::uint64_t *const *const srcs = r ? init_.data() : d_.data();
-      std::uint64_t *const *const qp = q_.data();
-      const unsigned *const words = words_.data();
-      for (std::size_t base = 0; base < n; base += 64) {
-        const std::size_t end = (base + 64 < n) ? base + 64 : n;
-        std::uint64_t mask = 0;
-        for (std::size_t i = base; i < end; ++i) {
-          const std::uint64_t *src = srcs[i];
-          std::uint64_t *q = qp[i];
-          if (words[i] == 1) {
-            const std::uint64_t v = src[0];
-            mask |= static_cast<std::uint64_t>(q[0] != v) << (i - base);
-            q[0] = v;
-          } else {
-            std::uint64_t changed = 0;
-            for (unsigned w = 0; w < words[i]; ++w) {
-              const std::uint64_t v = src[w];
-              changed |= q[w] != v;
-              q[w] = v;
-            }
-            mask |= changed << (i - base);
-          }
-        }
-        or_word(dirty_.data(), base >> 6, mask);
-      }
+    if (__builtin_expect(r | en_->toBool(), 1)) {
+      if (__builtin_expect(oneWord_, 1))
+        commit_one_word(r ? init_.data() : d_.data());
+      else
+        commit_general(r);
       // Only lanes a consumer bound via lane_pending() carry write-intent
       // bookkeeping: an untouched probe costs nothing. No qNext mirror: the
       // write data a probe reads is q itself, after this edge.
-      for (std::size_t k = 0; k < pendingLanes_.size(); ++k)
-        pending_[pendingLanes_[k]] = 1;
+      mark_pending(1);
     } else {
-      for (std::size_t k = 0; k < pendingLanes_.size(); ++k)
-        pending_[pendingLanes_[k]] = 0;
+      mark_pending(0);
     }
     return dirty_;
   }
@@ -255,48 +236,16 @@ public:
                                                    std::size_t words) {
     clkPrev_ = true;
     const bool r = rst_->toBool();
-    const bool go = r | en_->toBool();
-    if (go) {
-      // Base pointers hoisted out of the walk (same shape as direct_commit()):
-      // no per-lane re-addressing of the lane tables.
-      const std::uint64_t *const *const srcs = r ? init_.data() : d_.data();
-      std::uint64_t *const *const qp = q_.data();
-      const unsigned *const laneWords = words_.data();
-      // `marks` carries real lane bits only: the emitter fills the last mark
-      // word with the lane tail mask instead of ~0, so no set bit can index
-      // past q_.size() and the walk needs no bounds check.
-      std::size_t base = 0;
-      for (std::size_t w = 0; w < words; ++w) {
-        std::uint64_t bits = marks[w];
-        std::uint64_t mask = 0;
-        while (bits != 0) {
-          const unsigned bit = static_cast<unsigned>(__builtin_ctzll(bits));
-          bits &= bits - 1;
-          const std::size_t i = base + bit;
-          const std::uint64_t *src = srcs[i];
-          std::uint64_t *q = qp[i];
-          if (laneWords[i] == 1) {
-            const std::uint64_t v = src[0];
-            mask |= static_cast<std::uint64_t>(q[0] != v) << bit;
-            q[0] = v;
-          } else {
-            std::uint64_t changed = 0;
-            for (unsigned k = 0; k < laneWords[i]; ++k) {
-              const std::uint64_t v = src[k];
-              changed |= q[k] != v;
-              q[k] = v;
-            }
-            mask |= changed << bit;
-          }
-        }
-        dirty_[w] |= mask;
-        base += 64;
+    if (__builtin_expect(r | en_->toBool(), 1)) {
+      if (__builtin_expect(oneWord_, 1)) {
+        if (words != 0 && marks[0] != 0)
+          commit_one_word_marked(marks[0], r ? init_.data() : d_.data());
+      } else {
+        commit_marked_general(marks, words, r);
       }
-      for (std::size_t k = 0; k < pendingLanes_.size(); ++k)
-        pending_[pendingLanes_[k]] = 1;
+      mark_pending(1);
     } else {
-      for (std::size_t k = 0; k < pendingLanes_.size(); ++k)
-        pending_[pendingLanes_[k]] = 0;
+      mark_pending(0);
     }
     return dirty_;
   }
@@ -494,6 +443,8 @@ public:
       pendingSeen_[i] = 1;
       pendingLanes_.push_back(i);
       probeBound_ = true;
+      pendingBase_ = pendingLanes_.data();
+      pendingCount_ = pendingLanes_.size();
       if (fusedPending_ != nullptr)
         *fusedPending_ |= fusedPendingMask_;
     }
@@ -505,7 +456,114 @@ public:
   void *lane_write_data(std::size_t i) { return q_[i]; }
 
 private:
-  void clear_pending() { pending_.assign(q_.size(), 0); }
+  // One-word lanes that fit a single dirty word: the walk needs no width or
+  // block bookkeeping, just the source table selected once by the caller.
+  void commit_one_word(const std::uint64_t *const *src) {
+    std::uint64_t *const *const qp = q_.data();
+    std::uint64_t mask = 0;
+    for (std::size_t i = 0; i < n_; ++i) {
+      const std::uint64_t v = src[i][0];
+      std::uint64_t *q = qp[i];
+      mask |= static_cast<std::uint64_t>(q[0] != v) << i;
+      q[0] = v;
+    }
+    dirty_[0] |= mask;
+  }
+
+  void commit_one_word_marked(std::uint64_t bits,
+                              const std::uint64_t *const *src) {
+    std::uint64_t *const *const qp = q_.data();
+    std::uint64_t mask = 0;
+    while (bits != 0) {
+      const unsigned bit = static_cast<unsigned>(__builtin_ctzll(bits));
+      bits &= bits - 1;
+      const std::uint64_t v = src[bit][0];
+      std::uint64_t *q = qp[bit];
+      mask |= static_cast<std::uint64_t>(q[0] != v) << bit;
+      q[0] = v;
+    }
+    dirty_[0] |= mask;
+  }
+
+  // Wide lanes or more than one dirty word: source table selected once,
+  // outside the lane loop. Out of line so the walks above keep their hot
+  // path free of the general walk's register pressure.
+  __attribute__((noinline)) void commit_general(bool r) {
+    const std::uint64_t *const *const src = r ? init_.data() : d_.data();
+    std::uint64_t *const *const qp = q_.data();
+    const unsigned *const words = words_.data();
+    for (std::size_t base = 0; base < n_; base += 64) {
+      const std::size_t end = (base + 64 < n_) ? base + 64 : n_;
+      std::uint64_t mask = 0;
+      for (std::size_t i = base; i < end; ++i) {
+        const std::uint64_t *s = src[i];
+        std::uint64_t *q = qp[i];
+        if (words[i] == 1) {
+          const std::uint64_t v = s[0];
+          mask |= static_cast<std::uint64_t>(q[0] != v) << (i - base);
+          q[0] = v;
+        } else {
+          std::uint64_t changed = 0;
+          for (unsigned w = 0; w < words[i]; ++w) {
+            const std::uint64_t v = s[w];
+            changed |= q[w] != v;
+            q[w] = v;
+          }
+          mask |= changed << (i - base);
+        }
+      }
+      or_word(dirty_.data(), base >> 6, mask);
+    }
+  }
+
+  // `marks` carries real lane bits only: the emitter fills the last mark word
+  // with the lane tail mask instead of ~0, so no set bit can index past the
+  // lane tables and the walk needs no bounds check.
+  __attribute__((noinline)) void commit_marked_general(
+      const std::uint64_t *marks, std::size_t words, bool r) {
+    std::uint64_t *const *const qp = q_.data();
+    const std::uint64_t *const *const src = r ? init_.data() : d_.data();
+    const unsigned *const laneWords = words_.data();
+    std::size_t base = 0;
+    for (std::size_t w = 0; w < words; ++w) {
+      std::uint64_t bits = marks[w];
+      std::uint64_t mask = 0;
+      while (bits != 0) {
+        const unsigned bit = static_cast<unsigned>(__builtin_ctzll(bits));
+        bits &= bits - 1;
+        const std::size_t i = base + bit;
+        const std::uint64_t *s = src[i];
+        std::uint64_t *q = qp[i];
+        if (laneWords[i] == 1) {
+          const std::uint64_t v = s[0];
+          mask |= static_cast<std::uint64_t>(q[0] != v) << bit;
+          q[0] = v;
+        } else {
+          std::uint64_t changed = 0;
+          for (unsigned k = 0; k < laneWords[i]; ++k) {
+            const std::uint64_t v = s[k];
+            changed |= q[k] != v;
+            q[k] = v;
+          }
+          mask |= changed << bit;
+        }
+      }
+      dirty_[w] |= mask;
+      base += 64;
+    }
+  }
+
+  void mark_pending(char v) {
+    const std::size_t *const lanes = pendingBase_;
+    for (std::size_t k = 0; k < pendingCount_; ++k)
+      pending_[lanes[k]] = v;
+  }
+
+  void clear_pending() {
+    char *const p = pending_.data();
+    for (std::size_t i = 0; i < pending_.size(); ++i)
+      p[i] = 0;
+  }
 
   std::vector<std::uint64_t *> q_;
   std::vector<std::uint64_t *> d_;
@@ -518,6 +576,10 @@ private:
   std::vector<char> pendingSeen_;
   std::vector<std::uint64_t> dirty_;
   bool pendingValid_ = false;  // compute ran, commit still owes this edge
+  std::size_t n_ = 0;
+  std::size_t pendingCount_ = 0;
+  const std::size_t *pendingBase_ = nullptr;
+  bool oneWord_ = false;  // one dirty word, every lane one word wide
   std::uint64_t *fusedMarks_ = nullptr;
   const std::pair<unsigned, std::uint64_t> *fusedAlways_ = nullptr;
   unsigned fusedAlwaysCount_ = 0;
@@ -618,8 +680,8 @@ public:
 
   CommitResult commit() {
     const std::size_t n = lanes_.size();
-    dirty_.assign(loop_word_count(n), 0);
-    advanced_.assign(loop_word_count(n), 0);
+    zero_words(dirty_);
+    zero_words(advanced_);
     for (std::size_t i = 0; i < n; ++i) {
       if (__builtin_expect(pending_[i] != 0, 0)) {
         const Lane &lane = lanes_[i];
@@ -706,7 +768,15 @@ private:
     unsigned h = head_[i] + 1u;
     return h == depth ? 0u : h;
   }
-  void clear_pending() { pending_.assign(lanes_.size(), 0); }
+  static void zero_words(std::vector<std::uint64_t> &v) {
+    for (std::size_t i = 0; i < v.size(); ++i)
+      v[i] = 0;
+  }
+  void clear_pending() {
+    char *const p = pending_.data();
+    for (std::size_t i = 0; i < pending_.size(); ++i)
+      p[i] = 0;
+  }
 
   std::vector<Lane> lanes_;
   std::vector<std::vector<std::uint64_t>> stages_;
