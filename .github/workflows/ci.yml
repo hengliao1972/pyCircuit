@@ -257,6 +257,8 @@ jobs:
           PYC_OPT="$PYC_TOOLCHAIN_ROOT/bin/pyc-opt" \
             bash compiler/mlir/test/delay_line_verify_smoke.sh
           PYC_OPT="$PYC_TOOLCHAIN_ROOT/bin/pyc-opt" \
+            bash compiler/mlir/test/clock_domain_deep_chain_smoke.sh
+          PYC_OPT="$PYC_TOOLCHAIN_ROOT/bin/pyc-opt" \
             bash compiler/mlir/test/mem_nm_verify_smoke.sh
           PYC_OPT="$PYC_TOOLCHAIN_ROOT/bin/pyc-opt" \
             bash compiler/mlir/test/ext_comb_cut_smoke.sh
