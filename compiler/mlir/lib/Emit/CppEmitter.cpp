@@ -1246,6 +1246,63 @@ static void emitCombResultPublish(
   os << "    }\n";
 }
 
+// Emit the ops inside `block` that `root` depends on and that are not
+// emitted yet, producers first, so a value is defined right before first use.
+static LogicalResult emitCombCone(
+    Value root, Block &block, llvm::DenseSet<Operation *> &emitted,
+    llvm::raw_ostream &os, NameTable &nt, CppEmitterPlacementState &placement,
+    const llvm::DenseMap<int64_t, llvm::SmallVector<pyc::DelayLineOp>>
+        *delayLoopLines,
+    llvm::StringRef structName) {
+  llvm::SmallVector<std::pair<Operation *, bool>> work;
+  auto visit = [&](Value v) {
+    Operation *def = v.getDefiningOp();
+    if (def && def->getBlock() == &block && !emitted.count(def))
+      work.emplace_back(def, false);
+  };
+  visit(root);
+  while (!work.empty()) {
+    auto [op, ready] = work.pop_back_val();
+    if (emitted.count(op))
+      continue;
+    if (!ready) {
+      work.emplace_back(op, true);
+      for (Value in : llvm::reverse(op->getOperands()))
+        visit(in);
+      continue;
+    }
+    emitted.insert(op);
+    if (failed(emitCombAssign(*op, os, nt, &placement, delayLoopLines,
+                              structName)))
+      return failure();
+  }
+  return success();
+}
+
+// Collect the ops inside `block` that `root` depends on.
+static void collectCombCone(Value root, Block &block,
+                            llvm::DenseSet<Operation *> &cone) {
+  llvm::SmallVector<Value> work{root};
+  while (!work.empty()) {
+    Operation *def = work.pop_back_val().getDefiningOp();
+    if (!def || def->getBlock() != &block || !cone.insert(def).second)
+      continue;
+    for (Value in : def->getOperands())
+      work.push_back(in);
+  }
+}
+
+static unsigned coneOverlap(const llvm::DenseSet<Operation *> &a,
+                            const llvm::DenseSet<Operation *> &b) {
+  const llvm::DenseSet<Operation *> *small = &a, *big = &b;
+  if (small->size() > big->size())
+    std::swap(small, big);
+  unsigned n = 0;
+  for (Operation *op : *small)
+    n += big->count(op);
+  return n;
+}
+
 static LogicalResult emitCombMethod(pyc::CombOp comb,
                                     llvm::raw_ostream &os,
                                     NameTable &nt,
@@ -1333,10 +1390,6 @@ static LogicalResult emitCombMethod(pyc::CombOp comb,
   os << "  inline void " << methodName << "() {\n";
   placement.beginMethod(methodName);
   emitCombInputGuard(comb, os, nt, idx);
-  for (Operation *op : combOps) {
-    if (failed(emitCombAssign(*op, os, nt, &placement, delayLoopLines, structName)))
-      return failure();
-  }
 
   auto y = dyn_cast_or_null<pyc::YieldOp>(b.getTerminator());
   if (!y)
@@ -1344,7 +1397,39 @@ static LogicalResult emitCombMethod(pyc::CombOp comb,
   if (y.getNumOperands() != comb.getNumResults())
     return comb.emitError("pyc.yield operand count must match pyc.comb results");
 
-  for (auto [i, v] : llvm::enumerate(y.getOperands())) {
+  // Each result is published right after its cone; live ranges stay short.
+  for (Operation *op : combOps)
+    for (Value r : op->getResults())
+      nt.get(r);
+  // Visit the results so that ones sharing cone ops follow each other.
+  const unsigned numResults = y.getNumOperands();
+  llvm::SmallVector<unsigned> resultOrder(numResults);
+  for (unsigned i = 0; i < numResults; ++i)
+    resultOrder[i] = i;
+  if (numResults > 1 && numResults <= 1024) {
+    llvm::SmallVector<llvm::DenseSet<Operation *>> cones(numResults);
+    for (auto [i, v] : llvm::enumerate(y.getOperands()))
+      collectCombCone(v, b, cones[i]);
+    for (unsigned k = 1; k < numResults; ++k) {
+      const auto &prev = cones[resultOrder[k - 1]];
+      unsigned best = k, bestOverlap = 0;
+      for (unsigned i = k; i < numResults; ++i) {
+        unsigned overlap = coneOverlap(cones[resultOrder[i]], prev);
+        if (overlap > bestOverlap) {
+          best = i;
+          bestOverlap = overlap;
+        }
+      }
+      std::rotate(resultOrder.begin() + k, resultOrder.begin() + best,
+                  resultOrder.begin() + best + 1);
+    }
+  }
+  llvm::DenseSet<Operation *> emitted;
+  for (unsigned i : resultOrder) {
+    Value v = y.getOperand(i);
+    if (failed(emitCombCone(v, b, emitted, os, nt, placement, delayLoopLines,
+                            structName)))
+      return failure();
     const llvm::SmallVector<LaneMark> *resultMarks = nullptr;
     if (laneMarks) {
       auto it = laneMarks->find({idx, static_cast<unsigned>(i)});
@@ -1353,6 +1438,12 @@ static LogicalResult emitCombMethod(pyc::CombOp comb,
     }
     emitCombResultPublish(comb, static_cast<unsigned>(i), v, os, nt,
                           schedule, combIndices, resultMarks);
+  }
+  for (Operation *op : combOps) {
+    if (emitted.count(op))
+      continue;
+    if (failed(emitCombAssign(*op, os, nt, &placement, delayLoopLines, structName)))
+      return failure();
   }
   os << "  }\n\n";
   return success();
