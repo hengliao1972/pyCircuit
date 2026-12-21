@@ -1419,7 +1419,7 @@ struct FuseCombPass : public PassWrapper<FuseCombPass, OperationPass<func::FuncO
       llvm::cl::desc("ESSENT: upper bound on the number of distinct state "
                      "sources (registers / instances) one partition may read; "
                      "0 = unlimited"),
-      llvm::cl::init(0)};
+      llvm::cl::init(kEssentDefaultMaxWake)};
   Option<bool> partitionStatsOption{
       *this, "partition-stats",
       llvm::cl::desc("Print per-function partition counts, max cost and max "

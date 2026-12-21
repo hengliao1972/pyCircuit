@@ -8,13 +8,28 @@
 
 namespace pyc {
 
+/// Default for the ESSENT partitioner's per-partition wake-set budget: the
+/// number of distinct state sources (registers / instances) one partition may
+/// read.  Unlimited (0) lets a single partition absorb the whole register file
+/// of a module: on Rocket the CSRFile read logic grew into one 1120-line comb
+/// reading 92 of 108 registers, re-run on 1.2 of every cycle, 78% of those
+/// runs publishing nothing new -- any changed input re-evaluates the entire
+/// cone.  A budget of 32 splits that cone so the part which depends on few
+/// relay inputs stops re-running when only the register-side inputs change:
+/// -3.8% wall on CoreMark, Verilator lockstep identical over 11.48M cycles.
+/// Finer budgets (8, 16) measured inside noise: the extra partitions' wake
+/// and publish cost cancels the saving.  This is the pycc default; override
+/// with --fuse-comb-essent-max-wake for a design whose sweet spot differs.
+inline constexpr unsigned kEssentDefaultMaxWake = 32;
+
 std::unique_ptr<::mlir::Pass> createCombCanonicalizePass();
 std::unique_ptr<::mlir::Pass> createSelectFoldPass();
 std::unique_ptr<::mlir::Pass> createInlineFunctionsPass();
 std::unique_ptr<::mlir::Pass>
 createFuseCombPass(std::string partitionMode = "signature",
                    unsigned smallPartCutoff = 20,
-                   uint64_t essentMaxCost = 0, unsigned essentMaxWake = 0,
+                   uint64_t essentMaxCost = 0,
+                   unsigned essentMaxWake = kEssentDefaultMaxWake,
                    bool partitionStats = false);
 std::unique_ptr<::mlir::Pass> createEliminateWiresPass();
 std::unique_ptr<::mlir::Pass> createCombineDelayChainsPass();

@@ -300,7 +300,7 @@ static llvm::cl::opt<unsigned> fuseCombEssentMaxWake(
     "fuse-comb-essent-max-wake",
     llvm::cl::desc("ESSENT: upper bound on the number of distinct state "
                    "sources one partition may read in pyc-fuse-comb (0 = unlimited)"),
-    llvm::cl::init(0));
+    llvm::cl::init(pyc::kEssentDefaultMaxWake));
 
 static llvm::cl::opt<bool> fuseCombPartitionStats(
     "fuse-comb-partition-stats",
