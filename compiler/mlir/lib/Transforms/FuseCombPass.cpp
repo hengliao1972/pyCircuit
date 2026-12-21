@@ -264,20 +264,139 @@ static void splitRun(ArrayRef<Operation *> run, Operation *end,
   }
 }
 
+// Host cost of one combinational op, in "bit-ops": the amount of host work
+// the generated C++ does for it.  Counting ops would treat a 64-bit add and a
+// 1-bit AND alike, and counting result bits would treat a 5-bit compare that
+// yields i1 as free, so the cost is driven by the OPERAND widths:
+//   concat / extract / zext / trunc / sext / alias : constant (a shift or a
+//       rename; the backend emits no arithmetic for them)
+//   and / or / xor / not / shifts / comparisons / add / sub : operand width
+//       (a 64-bit op costs one machine instruction, a 1-bit op also costs
+//       one, so wide ops are only modestly more expensive; width/64 keeps
+//       sub-word ops at ~1 unit)
+//   mux / selects : data width
+//   mul / div / rem : (width/64)^2, they are the only super-linear ops
+static uint64_t combOpCost(Operation *op) {
+  auto width = [](Value v) -> unsigned {
+    if (auto ty = dyn_cast<IntegerType>(v.getType()))
+      return ty.getWidth();
+    return 64;
+  };
+  auto opWidth = [width, op]() -> unsigned {
+    unsigned w = 1;
+    for (Value v : op->getOperands())
+      w = std::max(w, width(v));
+    return w;
+  };
+  auto units = [](unsigned w) -> uint64_t { return (w + 63) / 64; };
+  if (isa<pyc::ConcatOp, pyc::ExtractOp, pyc::ZextOp, pyc::SextOp,
+          pyc::TruncOp, pyc::AliasOp, pyc::ResetActiveOp>(op))
+    return 1;
+  if (isa<pyc::MulOp, pyc::UdivOp, pyc::UremOp, pyc::SdivOp, pyc::SremOp>(op)) {
+    uint64_t u = units(opWidth());
+    return u * u * 4;
+  }
+  if (isa<pyc::MuxOp, pyc::PrioSelectOp, pyc::IndexedSelectOp,
+          arith::SelectOp>(op))
+    return units(opWidth());
+  if (isa<pyc::ConstantOp>(op))
+    return 1;
+  return units(opWidth());
+}
+
 // ESSENT-style acyclic DAG partitioner (MFFC coarsening + single-input /
 // sibling / overlap / downward small-part merges + topological ordering).
 // External inputs (ports, state sources, polled-input latches) are represented
 // as excluded virtual source nodes so input-set similarity and degree metrics
 // reflect real shared dependencies without ever merging external values.
+//
+// Two partition-level budgets keep the result cheap to run, not just small:
+//   maxCost : no merge may produce a partition above this host cost.  The MFFC
+//             stage honours it too, so a single high-fan-in cone cannot grow
+//             without bound.
+//   maxWake : no merge may make a partition depend on more than this many
+//             distinct state sources (registers / memories / instances).  A
+//             partition is re-evaluated whenever any input it reads changes,
+//             so a partition fed by many registers is re-evaluated on almost
+//             every scheduler pass; that is what turned the top-level Rocket
+//             scheduler from 1 pass into 2.6.
 class EssentAcyclicPartitioner {
 public:
+  struct Limits {
+    uint64_t maxCost = 0;   // 0 = unlimited
+    unsigned maxWake = 0;   // 0 = unlimited
+  };
+
   EssentAcyclicPartitioner(ArrayRef<Operation *> realOps,
                            const llvm::DenseMap<Operation *, unsigned> &opToNode)
-      : numRealNodes(static_cast<unsigned>(realOps.size())) {
+      : EssentAcyclicPartitioner(realOps, opToNode, Limits()) {}
+  EssentAcyclicPartitioner(ArrayRef<Operation *> realOps,
+                           const llvm::DenseMap<Operation *, unsigned> &opToNode,
+                           Limits limits)
+      : numRealNodes(static_cast<unsigned>(realOps.size())), limits(limits) {
+    // Nodes numRealNodes .. are excluded "external" nodes: inputs from
+    // outside the run (block arguments, state ops, instances) and -- see
+    // EXTERNAL_FANOUT_FIX_D below -- comb ops of other runs.  They share one
+    // id space so no two of them collide.
     llvm::DenseMap<Value, unsigned> extInputToNode;
+    llvm::DenseMap<Operation *, unsigned> extCombOpToNode;
     auto getOrAddExt = [&](Value v) -> unsigned {
-      auto [it, inserted] =
-          extInputToNode.try_emplace(v, numRealNodes + extInputToNode.size());
+      auto [it, inserted] = extInputToNode.try_emplace(
+          v, numRealNodes + static_cast<unsigned>(extInputToNode.size()) +
+                 static_cast<unsigned>(extCombOpToNode.size()));
+      return it->second;
+    };
+
+    // EXTERNAL_FANOUT_FIX_D: runs are partitioned one at a time (splitRuns
+    // cuts the block at every non-fusable op: instances, registers,
+    // assigns), so a comb op in *another* run is invisible to this run's
+    // graph.  That hides dependencies that only exist globally:
+    //
+    //     run 1:  b = w & k            (reads wire w)
+    //     [instance]                   <- run boundary (a black box)
+    //     run 2:  a = f(x); c = a ^ b  (a drives wire w, c reads b)
+    //
+    // In run 2's graph a's only fanout is c, so MFFC coarsening absorbs a
+    // into c's partition.  Each run is then locally acyclic, but the
+    // emitter's global schedule is  comb{b} -> comb{a,c} -> assign(w) ->
+    // comb{b}: a cycle, and the C++ falls back to a fixpoint loop.
+    //
+    // Model every comb op outside the run that is connected to this run as
+    // an excluded node with its real edges:  outside -> v  when v reads its
+    // result (directly or through a wire),  u -> outside  when it reads a
+    // result of this run (directly or through a wire).  extPathExists then
+    // sees  a -> [b] -> c  and refuses the merge, so the driver keeps its
+    // own partition and the global schedule is a DAG.
+    llvm::DenseSet<Operation *> inRun;
+    inRun.reserve(realOps.size());
+    for (Operation *op : realOps)
+      inRun.insert(op);
+    Block *runBlock = realOps.front()->getBlock();
+    // A comb op of the same block that belongs to another run.
+    auto isOutsideCombOp = [&](Operation *op) -> bool {
+      return op && op->getBlock() == runBlock && !inRun.contains(op) &&
+             isFusableCombOp(op);
+    };
+    // The outside driver of wire `w`, if w is driven by one comb op that is
+    // not part of this run (single-driver wires only).
+    auto outsideWireDriver = [&](Value w) -> Operation * {
+      Operation *driver = nullptr;
+      unsigned drivers = 0;
+      for (OpOperand &use : w.getUses()) {
+        auto assign = dyn_cast<pyc::AssignOp>(use.getOwner());
+        if (!assign || use.getOperandNumber() != 0)
+          continue;
+        ++drivers;
+        driver = assign.getSrc().getDefiningOp();
+      }
+      if (drivers != 1 || !driver || !isOutsideCombOp(driver))
+        return nullptr;
+      return driver;
+    };
+    auto getOrAddExtComb = [&](Operation *op) -> unsigned {
+      auto [it, inserted] = extCombOpToNode.try_emplace(
+          op, numRealNodes + static_cast<unsigned>(extInputToNode.size()) +
+                  static_cast<unsigned>(extCombOpToNode.size()));
       return it->second;
     };
 
@@ -289,6 +408,17 @@ public:
         Operation *def = val.getDefiningOp();
         if (def && isa<pyc::ConstantOp>(def))
           continue;
+        // A wire driven by a comb op of another run: the reader depends on
+        // that op (see EXTERNAL_FANOUT_FIX_D), not on an anonymous input.
+        if (def && isa<pyc::WireOp>(def)) {
+          if (Operation *driver = outsideWireDriver(val)) {
+            rawEdges.emplace_back(getOrAddExtComb(driver), v);
+            continue;
+          }
+        } else if (isOutsideCombOp(def)) {
+          rawEdges.emplace_back(getOrAddExtComb(def), v);
+          continue;
+        }
         auto it = opToNode.find(def);
         if (it != opToNode.end()) {
           if (it->second != v)
@@ -300,24 +430,77 @@ public:
 
         // Preserve wire-in-run ordering and forbid fusing a wire reader with
         // the op in the same run that drives that wire via pyc.assign.
+        //
+        // The dependency edge driver -> reader is added unconditionally: the
+        // acyclic-merge check (extPathExists) needs the complete value graph,
+        // and whether the driver currently sits before or after the reader in
+        // block order is irrelevant once partitions are re-laid-out in
+        // topological order.  Dropping the edge when the driver is late
+        // (driver > reader) is what let merges create wire-mediated cycles
+        // between fused groups (the emitter then falls back to a fixpoint
+        // loop over the whole comb schedule).
+        //
+        // A multiply-assigned wire has no single driver, so for those keep the
+        // historical block-order-only edges.
         if (def && isa<pyc::WireOp>(def)) {
+          // One pass over the wire's assigns.  A single-driver wire gets the
+          // full dependency edge (see above); a multiply-assigned wire has no
+          // single driver and keeps the historical block-order-only edges.
+          unsigned drivers = 0;
+          unsigned soleDriverNode = 0;
+          bool soleDriverInRun = false;
           for (OpOperand &use : val.getUses()) {
             auto assign = dyn_cast<pyc::AssignOp>(use.getOwner());
             if (!assign || use.getOperandNumber() != 0)
               continue;
+            ++drivers;
             auto srcIt = opToNode.find(assign.getSrc().getDefiningOp());
             if (srcIt == opToNode.end() || srcIt->second == v)
               continue;
             unsigned u = srcIt->second;
+            rawForbidden.emplace_back(u, v);
             if (u < v)
               rawEdges.emplace_back(u, v);
-            rawForbidden.emplace_back(u, v);
+            soleDriverNode = u;
+            soleDriverInRun = true;
+          }
+          // Exactly one assign whose driver is another op of this run: the
+          // late-driver case (u > v) was skipped above, add it now.
+          if (drivers == 1 && soleDriverInRun && soleDriverNode > v)
+            rawEdges.emplace_back(soleDriverNode, v);
+        }
+        // WIRE_EDGE_FIX_C: end
+      }
+    }
+
+    // EXTERNAL_FANOUT_FIX_D, fanout side: an op of this run whose result is
+    // read by a comb op of another run -- directly, or through a wire it
+    // drives -- depends-on-nothing locally but is a real predecessor of that
+    // outside op.  Add  u -> [outside]  so that a path  u -> [b] -> c
+    // (c in this run reads b) is visible to extPathExists and the merge
+    // stages refuse to fold u into c's partition.
+    for (unsigned v = 0; v < numRealNodes; ++v) {
+      Operation *op = realOps[v];
+      for (Value r : op->getResults()) {
+        for (OpOperand &use : r.getUses()) {
+          Operation *user = use.getOwner();
+          if (auto assign = dyn_cast<pyc::AssignOp>(user);
+              assign && use.getOperandNumber() == 1 &&
+              assign.getSrc() == r) {
+            for (OpOperand &wu : assign.getDst().getUses()) {
+              Operation *rd = wu.getOwner();
+              if (isOutsideCombOp(rd))
+                rawEdges.emplace_back(v, getOrAddExtComb(rd));
+            }
+          } else if (isOutsideCombOp(user)) {
+            rawEdges.emplace_back(v, getOrAddExtComb(user));
           }
         }
       }
     }
 
-    numTotalNodes = numRealNodes + static_cast<unsigned>(extInputToNode.size());
+    numTotalNodes = numRealNodes + static_cast<unsigned>(extInputToNode.size()) +
+                    static_cast<unsigned>(extCombOpToNode.size());
     inNeigh.resize(numTotalNodes);
     outNeigh.resize(numTotalNodes);
     idToMergeId.resize(numTotalNodes);
@@ -333,7 +516,6 @@ public:
       if (i >= numRealNodes)
         excluded[i] = 1;
     }
-
     for (auto [u, v] : rawEdges) {
       outNeigh[u].push_back(v);
       inNeigh[v].push_back(u);
@@ -341,6 +523,20 @@ public:
     for (unsigned i = 0; i < numTotalNodes; ++i) {
       sortUnique(inNeigh[i]);
       sortUnique(outNeigh[i]);
+    }
+
+    // Per-partition host cost and set of state sources that wake it.
+    cost.assign(numTotalNodes, 0);
+    wake.assign(numTotalNodes, {});
+    for (unsigned v = 0; v < numRealNodes; ++v) {
+      cost[v] = combOpCost(realOps[v]);
+      for (Value val : realOps[v]->getOperands()) {
+        Operation *def = val.getDefiningOp();
+        if (def && isSourceOp(def))
+          wake[v].push_back(def);
+      }
+      llvm::sort(wake[v]);
+      wake[v].erase(std::unique(wake[v].begin(), wake[v].end()), wake[v].end());
     }
 
     if (!rawForbidden.empty()) {
@@ -394,8 +590,41 @@ public:
           queue.push_back(v);
       }
     }
-    assert(order.size() == liveRealParts &&
-           "ESSENT partitioned graph must remain acyclic");
+    if (order.size() != liveRealParts) {
+      // The partition graph is cyclic: some merge joined the two ends of a
+      // dependency path.  Report the surviving strongly connected components
+      // instead of silently dropping their members (a Release build has no
+      // assert here, and the caller would then re-lay-out only part of the
+      // run while the rest keeps its block order).
+      llvm::SmallVector<uint8_t> placed(numTotalNodes, 0);
+      for (unsigned id : order)
+        placed[id] = 1;
+      llvm::errs() << "[fuse-comb] partition graph is cyclic: "
+                   << (liveRealParts - order.size()) << " of "
+                   << liveRealParts << " partitions are on a cycle.\n";
+      llvm::DenseSet<unsigned> onCycle;
+      for (unsigned id = 0; id < numTotalNodes; ++id)
+        if (alive[id] && !excluded[id] && !placed[id])
+          onCycle.insert(id);
+      unsigned shown = 0;
+      for (unsigned id : onCycle) {
+        if (shown++ == 24)
+          break;
+        llvm::errs() << "    partition " << id << " (" << members[id].size()
+                     << " ops) <-";
+        for (unsigned p : inNeigh[id])
+          if (onCycle.contains(p))
+            llvm::errs() << " " << p;
+        llvm::errs() << "\n";
+      }
+      // Keep every op: append the cyclic partitions in block order so the
+      // caller still covers all of them exactly once.
+      llvm::SmallVector<unsigned> rest(onCycle.begin(), onCycle.end());
+      llvm::sort(rest);
+      for (unsigned id : rest)
+        order.push_back(id);
+      return order;
+    }
     return order;
   }
 
@@ -403,10 +632,39 @@ public:
     return members[partId];
   }
 
+  // One line per run to stderr: partitions, ops, cost and wake-set spread.
+  // Only with pyc-fuse-comb partition-stats; meant for tuning the two
+  // budgets, not for normal builds.
+  void printStats(StringRef func, ArrayRef<Operation *> realOps,
+                  ArrayRef<unsigned> topoParts) const {
+    uint64_t maxCost = 0, totCost = 0;
+    unsigned maxWake = 0, maxMembers = 0;
+    for (unsigned id : topoParts) {
+      maxCost = std::max(maxCost, cost[id]);
+      totCost += cost[id];
+      maxWake = std::max<unsigned>(maxWake, wake[id].size());
+      maxMembers = std::max<unsigned>(maxMembers, members[id].size());
+    }
+    std::string line;
+    llvm::raw_string_ostream os(line);
+    os << "[fuse-comb] " << func << " ops=" << realOps.size()
+       << " parts=" << topoParts.size()
+       << " cost(max/avg)=" << maxCost << "/"
+       << (topoParts.empty() ? 0 : totCost / topoParts.size())
+       << " wake(max)=" << maxWake
+       << " members(max)=" << maxMembers
+       << " limits(cost=" << limits.maxCost
+       << ", wake=" << limits.maxWake << ")\n";
+    // One write: the pass manager runs functions on several threads and
+    // interleaved partial lines are unreadable.
+    llvm::errs() << os.str();
+  }
+
 private:
   unsigned numRealNodes = 0;
   unsigned numTotalNodes = 0;
   bool hasForbidden = false;
+  Limits limits;
   mutable bool levelsValid = false;
 
   std::vector<llvm::SmallVector<unsigned, 4>> inNeigh;
@@ -414,6 +672,8 @@ private:
   std::vector<llvm::SmallVector<unsigned, 2>> forbidden;
   std::vector<unsigned> idToMergeId;
   std::vector<llvm::SmallVector<unsigned, 4>> members;
+  std::vector<uint64_t> cost;                           // host cost per partition
+  std::vector<llvm::SmallVector<Operation *, 2>> wake;  // waking state sources
   std::vector<uint8_t> alive;
   std::vector<uint8_t> excluded;
 
@@ -470,6 +730,30 @@ private:
       return false;
     const auto &fa = forbidden[a];
     return std::binary_search(fa.begin(), fa.end(), b);
+  }
+
+  // Would merging `sources` into `dest` stay inside the cost / wake budgets?
+  // A single op always fits, whatever its cost, so every op ends up in some
+  // partition.
+  bool withinLimits(unsigned dest, ArrayRef<unsigned> sources) const {
+    if (limits.maxCost == 0 && limits.maxWake == 0)
+      return true;
+    uint64_t total = cost[dest];
+    for (unsigned s : sources)
+      total += cost[s];
+    if (limits.maxCost && total > limits.maxCost)
+      return false;
+    if (limits.maxWake) {
+      llvm::SmallVector<Operation *, 8> srcs(wake[dest].begin(),
+                                             wake[dest].end());
+      for (unsigned s : sources)
+        srcs.append(wake[s]);
+      llvm::sort(srcs);
+      srcs.erase(std::unique(srcs.begin(), srcs.end()), srcs.end());
+      if (srcs.size() > limits.maxWake)
+        return false;
+    }
+    return true;
   }
 
   bool hasForbiddenMerge(ArrayRef<unsigned> ids) const {
@@ -627,6 +911,18 @@ private:
     for (unsigned s : sources)
       inGroup.insert(s);
 
+    // Absorb cost and wake set first: a merge that would blow a budget is
+    // rejected by the caller through withinLimits(), never here.
+    for (unsigned s : sources) {
+      cost[dest] += cost[s];
+      cost[s] = 0;
+      wake[dest].append(wake[s]);
+      wake[s].clear();
+    }
+    llvm::sort(wake[dest]);
+    wake[dest].erase(std::unique(wake[dest].begin(), wake[dest].end()),
+                     wake[dest].end());
+
     for (unsigned s : sources) {
       for (unsigned m : members[s]) {
         idToMergeId[m] = dest;
@@ -698,6 +994,8 @@ private:
         continue;
       if (!mergeIsAcyclicSet(req))
         continue;
+      if (!withinLimits(req.front(), ArrayRef<unsigned>(req).drop_front()))
+        continue;
       mergeGroups(req.front(), ArrayRef<unsigned>(req).drop_front());
       madeAny = true;
     }
@@ -713,12 +1011,59 @@ private:
   }
 
   // Stage 1: Exact MFFC coarsening in one reverse-topological pass O(V + E).
+  // An op joins the MFFC of its fanouts when ALL of them are already in one
+  // MFFC and the merged partition stays inside the cost / wake budgets; the
+  // op otherwise seeds its own partition.  Without that check a cone whose
+  // fanouts reconverge grows without bound and one partition can end up
+  // reading most of the module's registers.
   void coarsenWithMFFCs() {
     std::vector<unsigned> mffc(numTotalNodes);
     std::iota(mffc.begin(), mffc.end(), 0);
     std::vector<llvm::SmallVector<unsigned, 4>> mffcMembers(numTotalNodes);
+    // Running cost / wake of each MFFC root, for the budget check.
+    std::vector<uint64_t> mffcCost(numTotalNodes, 0);
+    std::vector<llvm::SmallVector<Operation *, 4>> mffcWake(numTotalNodes);
 
-    for (unsigned idx = numRealNodes; idx-- > 0;) {
+    // Visit order: reverse topological, so every fanout of an op is assigned
+    // before the op itself.  Block order is *not* a topological order once
+    // wire-mediated edges are added (a wire's driver may sit after its
+    // reader); reading mffc[] of a not-yet-visited fanout would attach the op
+    // to a root that is itself absorbed later, orphaning its members.
+    std::vector<unsigned> visitOrder;
+    visitOrder.reserve(numRealNodes);
+    {
+      std::vector<unsigned> inDeg(numTotalNodes, 0);
+      for (unsigned u = 0; u < numTotalNodes; ++u)
+        for (unsigned v : outNeigh[u])
+          ++inDeg[v];
+      // Kahn from sources; ties broken by ascending id so the order is
+      // deterministic.
+      std::vector<unsigned> topo;
+      topo.reserve(numTotalNodes);
+      std::vector<unsigned> ready;
+      for (unsigned u = 0; u < numTotalNodes; ++u)
+        if (inDeg[u] == 0)
+          ready.push_back(u);
+      std::make_heap(ready.begin(), ready.end(), std::greater<unsigned>());
+      while (!ready.empty()) {
+        std::pop_heap(ready.begin(), ready.end(), std::greater<unsigned>());
+        unsigned u = ready.back();
+        ready.pop_back();
+        topo.push_back(u);
+        for (unsigned v : outNeigh[u]) {
+          if (--inDeg[v] == 0) {
+            ready.push_back(v);
+            std::push_heap(ready.begin(), ready.end(), std::greater<unsigned>());
+          }
+        }
+      }
+      // topo is a topological order of the whole graph (ext nodes included).
+      visitOrder.assign(topo.rbegin(), topo.rend());
+    }
+
+    for (unsigned idx : visitOrder) {
+      if (idx >= numRealNodes)
+        continue;
       unsigned chosen = idx;
       if (!outNeigh[idx].empty()) {
         unsigned first = mffc[outNeigh[idx].front()];
@@ -737,11 +1082,28 @@ private:
             }
           }
         }
+        if (same && (limits.maxCost || limits.maxWake)) {
+          if (limits.maxCost &&
+              mffcCost[first] + cost[idx] > limits.maxCost) {
+            same = false;
+          } else if (limits.maxWake) {
+            // count distinct wake sources of first ∪ {idx}
+            llvm::SmallVector<Operation *, 8> srcs(mffcWake[first].begin(),
+                                                   mffcWake[first].end());
+            srcs.append(wake[idx]);
+            llvm::sort(srcs);
+            srcs.erase(std::unique(srcs.begin(), srcs.end()), srcs.end());
+            if (srcs.size() > limits.maxWake)
+              same = false;
+          }
+        }
         if (same)
           chosen = first;
       }
       mffc[idx] = chosen;
       mffcMembers[chosen].push_back(idx);
+      mffcCost[chosen] += cost[idx];
+      mffcWake[chosen].append(wake[idx]);
     }
 
     // Apply initial MFFC assignments as contracted graph.
@@ -751,6 +1113,11 @@ private:
       idToMergeId[i] = mffc[i];
       alive[i] = (mffc[i] == i) ? 1 : 0;
       members[i] = std::move(mffcMembers[i]);
+      cost[i] = mffcCost[i];
+      wake[i] = std::move(mffcWake[i]);
+      llvm::sort(wake[i]);
+      wake[i].erase(std::unique(wake[i].begin(), wake[i].end()),
+                    wake[i].end());
     }
     for (unsigned u = 0; u < numTotalNodes; ++u) {
       unsigned mu = idToMergeId[u];
@@ -804,7 +1171,8 @@ private:
           continue;
         unsigned parentID = inNeigh[childID].front();
         if (!alive[parentID] || excluded[parentID] ||
-            isForbiddenPair(parentID, childID))
+            isForbiddenPair(parentID, childID) ||
+            !withinLimits(parentID, {childID}))
           continue;
         mergeGroups(parentID, {childID});
         mergedAny = true;
@@ -919,7 +1287,9 @@ private:
 
 static void splitRunEssent(ArrayRef<Operation *> run, Operation *end,
                            llvm::DenseSet<Operation *> &cuts,
-                           unsigned smallPartCutoff) {
+                           unsigned smallPartCutoff,
+                           EssentAcyclicPartitioner::Limits limits,
+                           StringRef statsFor) {
   if (run.size() < 2)
     return;
   latchPolledInputs(run);
@@ -941,9 +1311,12 @@ static void splitRunEssent(ArrayRef<Operation *> run, Operation *end,
   for (auto [i, op] : llvm::enumerate(realOps))
     opToNode[op] = static_cast<unsigned>(i);
 
-  EssentAcyclicPartitioner partitioner(realOps, opToNode);
+  EssentAcyclicPartitioner partitioner(realOps, opToNode, limits);
   partitioner.partition(smallPartCutoff);
   auto topoParts = partitioner.topoSortPartitions();
+
+  if (!statsFor.empty())
+    partitioner.printStats(statsFor, realOps, topoParts);
 
   for (Operation *c : constOps)
     c->moveBefore(end);
@@ -960,12 +1333,39 @@ static void splitRunEssent(ArrayRef<Operation *> run, Operation *end,
       ++placed;
     }
   }
-  assert(placed == realOps.size() &&
-         "ESSENT partitioning must cover every real op exactly once");
+  // Layout must cover every real op exactly once; a miss here means a merge
+  // stage dropped or duplicated members (seen once with block-order-dependent
+  // MFFC visits, see coarsenWithMFFCs).  Diagnose rather than silently
+  // producing an IR that fails SSA dominance downstream.
+  if (placed != realOps.size()) {
+    llvm::DenseMap<Operation *, unsigned> cover;
+    for (unsigned partId : topoParts)
+      for (unsigned opIdx : partitioner.getMembers(partId))
+        ++cover[realOps[opIdx]];
+    unsigned twice = 0, none = 0;
+    for (Operation *op : realOps) {
+      auto it = cover.find(op);
+      if (it == cover.end()) {
+        ++none;
+        if (none <= 4)
+          op->emitWarning("fuse-comb essent: op covered by no partition");
+      } else if (it->second > 1) {
+        ++twice;
+        if (twice <= 4)
+          op->emitWarning("fuse-comb essent: op covered by ")
+              << it->second << " partitions";
+      }
+    }
+    llvm::errs() << "[fuse-comb] essent layout anomaly: " << realOps.size()
+                 << " ops, " << placed << " placements, " << topoParts.size()
+                 << " partitions; uncovered=" << none << " multi-covered="
+                 << twice << "\n";
+  }
 }
 
-static llvm::DenseSet<Operation *> splitRuns(Block &block, bool useEssent,
-                                             unsigned smallPartCutoff) {
+static llvm::DenseSet<Operation *> splitRuns(
+    Block &block, bool useEssent, unsigned smallPartCutoff,
+    EssentAcyclicPartitioner::Limits limits, StringRef statsFor) {
   llvm::DenseSet<Operation *> cuts;
   llvm::SmallVector<Operation *> run;
   for (Operation &op : llvm::make_early_inc_range(block)) {
@@ -974,7 +1374,7 @@ static llvm::DenseSet<Operation *> splitRuns(Block &block, bool useEssent,
       continue;
     }
     if (useEssent)
-      splitRunEssent(run, &op, cuts, smallPartCutoff);
+      splitRunEssent(run, &op, cuts, smallPartCutoff, limits, statsFor);
     else
       splitRun(run, &op, cuts);
     run.clear();
@@ -987,9 +1387,13 @@ struct FuseCombPass : public PassWrapper<FuseCombPass, OperationPass<func::FuncO
 
   FuseCombPass() = default;
   FuseCombPass(const FuseCombPass &other) : PassWrapper(other) {}
-  FuseCombPass(std::string partitionMode, unsigned smallPartCutoff) {
+  FuseCombPass(std::string partitionMode, unsigned smallPartCutoff,
+               uint64_t essentMaxCost, unsigned essentMaxWake, bool stats) {
     partitionModeOption = std::move(partitionMode);
     smallPartCutoffOption = smallPartCutoff;
+    essentMaxCostOption = essentMaxCost;
+    essentMaxWakeOption = essentMaxWake;
+    partitionStatsOption = stats;
   }
 
   StringRef getArgument() const override { return "pyc-fuse-comb"; }
@@ -1005,6 +1409,22 @@ struct FuseCombPass : public PassWrapper<FuseCombPass, OperationPass<func::FuncO
       *this, "small-part-cutoff",
       llvm::cl::desc("ESSENT small partition cutoff size"),
       llvm::cl::init(20)};
+  Option<unsigned long long> essentMaxCostOption{
+      *this, "essent-max-cost",
+      llvm::cl::desc("ESSENT: upper bound on the host cost (bit-weighted) of "
+                     "one partition; 0 = unlimited"),
+      llvm::cl::init(0)};
+  Option<unsigned> essentMaxWakeOption{
+      *this, "essent-max-wake",
+      llvm::cl::desc("ESSENT: upper bound on the number of distinct state "
+                     "sources (registers / instances) one partition may read; "
+                     "0 = unlimited"),
+      llvm::cl::init(0)};
+  Option<bool> partitionStatsOption{
+      *this, "partition-stats",
+      llvm::cl::desc("Print per-function partition counts, max cost and max "
+                     "wake-set size to stderr"),
+      llvm::cl::init(false)};
 
   void runOnOperation() override {
     func::FuncOp f = getOperation();
@@ -1017,6 +1437,9 @@ struct FuseCombPass : public PassWrapper<FuseCombPass, OperationPass<func::FuncO
       signalPassFailure();
       return;
     }
+    EssentAcyclicPartitioner::Limits limits;
+    limits.maxCost = essentMaxCostOption;
+    limits.maxWake = essentMaxWakeOption;
     if (auto structural = f->getAttrOfType<StringAttr>("pyc.emit.structural")) {
       llvm::StringRef v = structural.getValue();
       if (v.equals_insensitive("true") || v == "1")
@@ -1025,7 +1448,8 @@ struct FuseCombPass : public PassWrapper<FuseCombPass, OperationPass<func::FuncO
     for (Block &b : f.getBody()) {
       detachObservationAttrs(b);
       hoistSources(b);
-      fuseBlock(b, splitRuns(b, useEssent, smallPartCutoffOption));
+      fuseBlock(b, splitRuns(b, useEssent, smallPartCutoffOption, limits,
+                             partitionStatsOption ? f.getName() : ""));
     }
   }
 
@@ -1224,10 +1648,13 @@ struct FuseCombPass : public PassWrapper<FuseCombPass, OperationPass<func::FuncO
 
 } // namespace
 
-std::unique_ptr<mlir::Pass> createFuseCombPass(std::string partitionMode,
-                                               unsigned smallPartCutoff) {
-  return std::make_unique<FuseCombPass>(std::move(partitionMode),
-                                        smallPartCutoff);
+std::unique_ptr<mlir::Pass> createFuseCombPass(
+    std::string partitionMode, unsigned smallPartCutoff,
+    uint64_t essentMaxCost, unsigned essentMaxWake, bool partitionStats) {
+  auto pass = std::make_unique<FuseCombPass>(std::move(partitionMode),
+                                             smallPartCutoff, essentMaxCost,
+                                             essentMaxWake, partitionStats);
+  return pass;
 }
 
 static PassRegistration<FuseCombPass> pass;

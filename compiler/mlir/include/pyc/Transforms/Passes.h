@@ -13,7 +13,9 @@ std::unique_ptr<::mlir::Pass> createSelectFoldPass();
 std::unique_ptr<::mlir::Pass> createInlineFunctionsPass();
 std::unique_ptr<::mlir::Pass>
 createFuseCombPass(std::string partitionMode = "signature",
-                   unsigned smallPartCutoff = 20);
+                   unsigned smallPartCutoff = 20,
+                   uint64_t essentMaxCost = 0, unsigned essentMaxWake = 0,
+                   bool partitionStats = false);
 std::unique_ptr<::mlir::Pass> createEliminateWiresPass();
 std::unique_ptr<::mlir::Pass> createCombineDelayChainsPass();
 std::unique_ptr<::mlir::Pass> createRetimePipelinesPass();
