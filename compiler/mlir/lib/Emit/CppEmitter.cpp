@@ -1248,16 +1248,59 @@ static bool isPlainEmittedName(llvm::StringRef name) {
          });
 }
 
+// True when a comb's body is the identity map: every yielded value is one of
+// the block arguments. Such a comb has no logic to skip, and each of its
+// result publishes already compares a result against the very port an input
+// guard would compare, so a guard could only repeat work. Port relay latches
+// built by the fuse-comb pass fall in this class.
+static bool isIdentityComb(pyc::CombOp comb) {
+  if (comb.getBody().empty())
+    return false;
+  Block &b = comb.getBody().front();
+  if (b.getNumArguments() != comb.getNumOperands())
+    return false;
+  auto y = dyn_cast_or_null<pyc::YieldOp>(b.getTerminator());
+  if (!y || y.getNumOperands() != comb.getNumResults())
+    return false;
+  for (Value v : y.getOperands()) {
+    auto arg = dyn_cast<BlockArgument>(v);
+    if (!arg || arg.getOwner() != &b)
+      return false;
+  }
+  return true;
+}
+
+// Indices of a comb's external inputs that need a change snapshot. Shared by
+// the snapshot declarations and the guard so the two never disagree. An
+// identity comb needs no snapshots: it has no guard to consume them.
+static llvm::SmallVector<unsigned> polledCombInputs(pyc::CombOp comb) {
+  llvm::SmallVector<unsigned> polled;
+  if (isIdentityComb(comb))
+    return polled;
+  for (auto [inputIndex, input] : llvm::enumerate(comb.getInputs()))
+    if (!isDirtyDrivenCombInput(input))
+      polled.push_back(inputIndex);
+  return polled;
+}
+
 // Emit a call to eval_comb_<idx> guarded by the dirty bit and its boundary
 // input snapshots, so an unchanged comb never enters the body.
 static void emitGuardedCombCall(pyc::CombOp comb, unsigned idx,
                                 llvm::StringRef indent, llvm::raw_ostream &os,
                                 NameTable &nt, bool combStats) {
+  if (isIdentityComb(comb)) {
+    // Identity comb: the publishes are the change detector, so an input
+    // guard would only repeat their compares. Still consume the dirty bit.
+    os << indent << "(void)_pyc_comb_dirty.take(" << idx << "u);\n";
+    if (combStats)
+      os << indent << "(void)++_pyc_comb_stat_evals[" << idx << "];\n";
+    os << indent << "eval_comb_" << idx << "();\n";
+    return;
+  }
   llvm::SmallVector<std::pair<unsigned, Value>> boundary;
   bool allPlain = true;
-  for (auto [inputIndex, input] : llvm::enumerate(comb.getInputs())) {
-    if (isDirtyDrivenCombInput(input))
-      continue;
+  for (unsigned inputIndex : polledCombInputs(comb)) {
+    Value input = comb.getInputs()[inputIndex];
     boundary.emplace_back(inputIndex, input);
     allPlain &= isPlainEmittedName(nt.get(input));
   }
@@ -2089,12 +2132,9 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   if (!combs.empty()) {
     os << "  // Per-comb input snapshots for change-driven evaluation.\n";
     for (auto [index, comb] : llvm::enumerate(combs)) {
-      for (auto [inputIndex, input] : llvm::enumerate(comb.getInputs())) {
-        if (isDirtyDrivenCombInput(input))
-          continue;
-        os << "  " << cppType(input.getType()) << " _pyc_comb_" << index
-           << "_input_" << inputIndex << "{};\n";
-      }
+      for (unsigned inputIndex : polledCombInputs(comb))
+        os << "  " << cppType(comb.getInputs()[inputIndex].getType())
+           << " _pyc_comb_" << index << "_input_" << inputIndex << "{};\n";
     }
     os << "\n";
   }
