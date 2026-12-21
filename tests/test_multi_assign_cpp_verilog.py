@@ -243,7 +243,9 @@ def test_multi_assign_emit_has_single_next_driver(tmp_path: Path) -> None:
     hpp_files = list((out_dir / "device").rglob("*.hpp"))
     hpp = "\n".join(fh.read_text(encoding="utf-8") for fh in hpp_files)
     obs_member = f"fifo_{OBS_SLOT}"
-    publish = re.search(rf"\b{obs_member}\s*!=\s*(\w+)\s*\)", cpp)
+    publish = re.search(rf"\b{obs_member}\s*!=\s*(\w+)\s*\)", cpp) or re.search(
+        rf"^\s*{obs_member}\s*=\s*(\w+)\s*;", cpp, re.MULTILINE
+    )
     assert publish, f"no publish of {obs_member} in eval()"
     lane = re.search(
         r"\{" + re.escape(publish.group(1)) + r"\.data\(\),\s*(\w+)\.data\(\)", hpp

@@ -74,6 +74,15 @@ See [cpp_member_placement.md](cpp_member_placement.md).
 
 See [cpp_device_pch.md](cpp_device_pch.md).
 
+### Branchless change polls
+
+Tick-input polls, comb boundary-input polls, instance output publishes and
+output-port connects emit `flag |= (cache != value); cache = value;` instead of
+`if (cache != value) { cache = value; flag = true; }` when the assigned target
+is a plain emitted name; other lvalues keep the guarded form. Large models
+execute tens of thousands of these polls per cycle and the guarded branches
+overflow the branch target buffer, so they mispredict almost every time.
+
 ## CLI entrypoints
 
 Emit a single `.pyc`:

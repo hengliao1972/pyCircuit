@@ -1143,6 +1143,16 @@ static bool hasDirtyPolledBoundaryInput(pyc::CombOp comb) {
   });
 }
 
+// Branchless polls may only assign a plain emitted name (a Wire member or a
+// local); dereferences, calls and other side-effecting lvalues stay guarded.
+static bool isPlainEmittedName(llvm::StringRef name) {
+  return !name.empty() &&
+         (llvm::isAlpha(name.front()) || name.front() == '_') &&
+         llvm::all_of(name, [](char c) {
+           return llvm::isAlnum(c) || c == '_';
+         });
+}
+
 static void emitCombInputGuard(
     pyc::CombOp comb, llvm::raw_ostream &os, NameTable &nt, unsigned idx) {
   // Dispatchers take the comb's dirty bit; only a comb with inputs that no
@@ -1156,6 +1166,12 @@ static void emitCombInputGuard(
       continue;
     std::string cacheName = "_pyc_comb_" + std::to_string(idx) + "_input_" +
                             std::to_string(inputIndex);
+    if (isPlainEmittedName(nt.get(input))) {
+      os << "    _pyc_comb_inputs_changed |= (" << cacheName << " != "
+         << nt.get(input) << ");\n";
+      os << "    " << cacheName << " = " << nt.get(input) << ";\n";
+      continue;
+    }
     os << "    if (" << cacheName << " != " << nt.get(input) << ") {\n";
     os << "      " << cacheName << " = " << nt.get(input) << ";\n";
     os << "      _pyc_comb_inputs_changed = true;\n";
@@ -3737,6 +3753,18 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       Value result = inst.getResult(i);
       std::string resultName = nt.get(result);
       std::string childOutput = ii.member + "->" + ii.outPorts[i];
+      if (isPlainEmittedName(resultName)) {
+        os << "    {\n";
+        os << "      const std::uint64_t _pyc_inst_ch = 0 - "
+              "static_cast<std::uint64_t>("
+           << resultName << " != " << childOutput << ");\n";
+        os << "      " << resultName << " = " << childOutput << ";\n";
+        os << "      _pyc_inst_output_changed |= (_pyc_inst_ch != 0);\n";
+        emitMetadataCombFanout(result, os, *schedule, combIndex, nt, "      ",
+                               parallelInstances, "_pyc_inst_ch");
+        os << "    }\n";
+        continue;
+      }
       os << "    if (" << resultName << " != " << childOutput << ") {\n";
       os << "      " << resultName << " = " << childOutput << ";\n";
       os << "      _pyc_inst_output_changed = true;\n";
@@ -4550,9 +4578,14 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   auto ret = dyn_cast_or_null<func::ReturnOp>(f.getBody().front().getTerminator());
   if (!ret)
     return f.emitError("missing return");
-  for (auto [i, v] : llvm::enumerate(ret.getOperands()))
+  for (auto [i, v] : llvm::enumerate(ret.getOperands())) {
+    if (isPlainEmittedName(outNames[i])) {
+      os << "    " << outNames[i] << " = " << nt.get(v) << ";\n";
+      continue;
+    }
     os << "    if (" << outNames[i] << " != " << nt.get(v) << ") "
        << outNames[i] << " = " << nt.get(v) << ";\n";
+  }
 
   os << "  }\n\n";
 
@@ -4572,6 +4605,13 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
           os << ind << "bool " << dirty << " = " << start << ";\n";
           for (unsigned index : inputs) {
             std::string input = nt.get(operands[index]);
+            if (isPlainEmittedName(input)) {
+              os << ind << dirty << " |= (" << key << "_tick_input_" << index
+                 << " != " << input << ");\n";
+              os << ind << key << "_tick_input_" << index << " = " << input
+                 << ";\n";
+              continue;
+            }
             os << ind << "if (" << key << "_tick_input_" << index
                << " != " << input << ") {\n";
             os << ind << "  " << key << "_tick_input_" << index << " = "

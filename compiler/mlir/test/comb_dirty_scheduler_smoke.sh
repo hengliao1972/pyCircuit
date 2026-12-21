@@ -95,6 +95,7 @@ grep -q 'DirtyBitset<' "${dirty_cpp}"
 # fixture's comb_1 fans out to combs {1, 2} = word 0, mask 0x6.
 grep -q '_pyc_comb_dirty.markWordUnchecked(0u, 0x6ull & _pyc_ch);' "${dirty_cpp}"
 test "$(grep -c '_pyc_comb_dirty.markWordUnchecked' "${dirty_cpp}")" -eq 3
+grep -q '_pyc_comb_inputs_changed |= (' "${dirty_cpp}"
 
 python3 -m pycircuit.cli emit "${STATE_PY}" -o "${OUT}/comb_dirty_state.pyc"
 state_dir="${OUT}/state"
@@ -132,6 +133,7 @@ mkdir -p "${instance_dir}"
   -o "${instance_dir}/comb_dirty_instance.cpp" "${common[@]}"
 instance_cpp="${instance_dir}/comb_dirty_instance.cpp"
 grep -q '_pyc_comb_dirty.markWordUnchecked' "${instance_cpp}"
+grep -q '_pyc_inst_ch =' "${instance_cpp}"
 "${CXX}" -std=c++17 -O0 \
   -I"${instance_dir}" -I"${ROOT}/.pycircuit_out/toolchain/install/include" \
   "${INSTANCE_DRIVER}" -o "${OUT}/run_instance"
