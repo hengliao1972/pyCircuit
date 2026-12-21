@@ -262,15 +262,6 @@ static DepInfo emptyInfo(unsigned numArgs) {
   return out;
 }
 
-static void mergeMax(DepInfo &dst, const DepInfo &src) {
-  dst.baseDepth = std::max(dst.baseDepth, src.baseDepth);
-  if (dst.argDepth.size() == src.argDepth.size()) {
-    for (unsigned i = 0; i < dst.argDepth.size(); ++i)
-      dst.argDepth[i] = std::max(dst.argDepth[i], src.argDepth[i]);
-  }
-  dst.argDeps |= src.argDeps;
-}
-
 class FuncAnalyzer {
 public:
   FuncAnalyzer(ModuleOp module, func::FuncOp func, CombDepGraphCache &cache)
@@ -280,35 +271,126 @@ public:
 
   bool failed() const { return failed_; }
 
-  DepInfo analyze(Value v) {
-    if (!v)
+  DepInfo analyze(Value start) {
+    if (!start)
       return emptyInfo(numArgs_);
-    if (auto it = memo_.find(v); it != memo_.end())
+    if (auto it = memo_.find(start); it != memo_.end())
       return it->second;
-    if (!visiting_.insert(v).second) {
+    if (!visiting_.insert(start).second) {
       // Combinational cycle (should be rejected by the comb-cycle verifier); conservatively return an unreachable
       // arg-dependent value to avoid infinite recursion.
       DepInfo out = emptyInfo(numArgs_);
-      memo_.try_emplace(v, out);
+      memo_.try_emplace(start, out);
       return out;
     }
 
-    DepInfo out = emptyInfo(numArgs_);
+    struct Frame {
+      Value value;
+      DepInfo out;
+      llvm::SmallVector<Dependency, 4> deps;
+      unsigned nextDep = 0;
+      int64_t incomingCost = 0;
+    };
 
+    auto makeFrame = [&](Value v) {
+      Frame frame;
+      frame.value = v;
+      frame.out = emptyInfo(numArgs_);
+      collectDeps(v, frame.out, frame.deps);
+      return frame;
+    };
+
+    llvm::SmallVector<Frame, 16> stack;
+    stack.push_back(makeFrame(start));
+    while (!stack.empty()) {
+      Frame &frame = stack.back();
+      if (frame.nextDep < frame.deps.size()) {
+        Dependency dep = frame.deps[frame.nextDep++];
+        if (!dep.value)
+          continue;
+        if (auto it = memo_.find(dep.value); it != memo_.end()) {
+          applyDependency(frame.out, it->second, dep.cost);
+          continue;
+        }
+        if (!visiting_.insert(dep.value).second) {
+          memo_.try_emplace(dep.value, emptyInfo(numArgs_));
+          continue;
+        }
+        Frame child = makeFrame(dep.value);
+        child.incomingCost = dep.cost;
+        stack.push_back(std::move(child));
+        continue;
+      }
+
+      Frame done = std::move(stack.pop_back_val());
+      visiting_.erase(done.value);
+      memo_.try_emplace(done.value, done.out);
+      if (stack.empty())
+        return done.out;
+      applyDependency(stack.back().out, done.out, done.incomingCost);
+    }
+
+    return emptyInfo(numArgs_);
+  }
+
+private:
+  struct Dependency {
+    Value value;
+    int64_t cost = 0;
+  };
+
+  static void applyDependency(DepInfo &out, const DepInfo &input,
+                              int64_t cost) {
+    if (input.baseDepth != kUnreachable) {
+      out.baseDepth =
+          std::max(out.baseDepth, addReachableDepth(input.baseDepth, cost));
+    }
+    for (unsigned argIndex = 0; argIndex < out.argDepth.size(); ++argIndex) {
+      if (argIndex >= input.argDepth.size() ||
+          input.argDepth[argIndex] == kUnreachable)
+        continue;
+      out.argDeps.set(argIndex);
+      out.argDepth[argIndex] = std::max(
+          out.argDepth[argIndex],
+          addReachableDepth(input.argDepth[argIndex], cost));
+    }
+  }
+
+  void collectDeps(Value v, DepInfo &out,
+                   llvm::SmallVectorImpl<Dependency> &deps) {
     if (auto barg = dyn_cast<BlockArgument>(v)) {
-      out = analyzeBlockArgument(barg);
-      visiting_.erase(v);
-      memo_.try_emplace(v, out);
-      return out;
+      Operation *parent =
+          barg.getOwner() ? barg.getOwner()->getParentOp() : nullptr;
+      if (auto f = dyn_cast_or_null<func::FuncOp>(parent)) {
+        if (f != func_)
+          return;
+        unsigned idx = static_cast<unsigned>(barg.getArgNumber());
+        if (idx >= numArgs_)
+          return;
+        out.argDeps.set(idx);
+        out.argDepth[idx] = 0;
+        return;
+      }
+
+      // Block arguments of pyc.comb map 1:1 to comb inputs.
+      if (auto comb = dyn_cast_or_null<pyc::CombOp>(parent)) {
+        unsigned idx = static_cast<unsigned>(barg.getArgNumber());
+        auto inputs = comb.getInputs();
+        if (idx < inputs.size())
+          deps.push_back({inputs[idx], 0});
+        return;
+      }
+
+      // Unknown region arg; treat as internal base source.
+      out.baseDepth = 0;
+      return;
     }
 
     Operation *def = v.getDefiningOp();
     if (!def) {
       // Treat unknown sources as internal base sources.
       out.baseDepth = 0;
-      visiting_.erase(v);
-      memo_.try_emplace(v, out);
-      return out;
+      return;
     }
 
     auto result = dyn_cast<OpResult>(v);
@@ -316,37 +398,60 @@ public:
       def->emitError("defining operation value is not an OpResult while "
                      "resolving combinational dependencies");
       failed_ = true;
-      visiting_.erase(v);
-      memo_.try_emplace(v, out);
-      return out;
+      return;
     }
     auto transfer = resolveResultTransfer(
         def, static_cast<unsigned>(result.getResultNumber()), module_, cache_);
     if (mlir::failed(transfer)) {
       failed_ = true;
-      visiting_.erase(v);
-      memo_.try_emplace(v, out);
-      return out;
+      return;
     }
 
     switch (transfer->kind) {
-    case ResultTransferKind::WireDriver:
-      out = analyzeWire(v);
-      break;
-    case ResultTransferKind::CombRegion:
-      out = analyzeCombResult(cast<pyc::CombOp>(def),
-                              result.getResultNumber());
-      break;
-    case ResultTransferKind::DirectOperands:
-      out = analyzeDirectTransfer(def, *transfer);
-      break;
+    case ResultTransferKind::WireDriver: {
+      auto it = wireDrivers_.find(v);
+      if (it == wireDrivers_.end() || it->second.empty()) {
+        // Undriven wire; treat as internal base source.
+        out.baseDepth = 0;
+        return;
+      }
+      for (Value src : it->second)
+        deps.push_back({src, 0});
+      return;
     }
-    visiting_.erase(v);
-    memo_.try_emplace(v, out);
-    return out;
+    case ResultTransferKind::CombRegion: {
+      auto comb = cast<pyc::CombOp>(def);
+      if (comb.getBody().empty())
+        return;
+      Block &b = comb.getBody().front();
+      auto yield = dyn_cast_or_null<pyc::YieldOp>(b.getTerminator());
+      if (!yield)
+        return;
+      unsigned resIdx = static_cast<unsigned>(result.getResultNumber());
+      if (resIdx >= yield.getValues().size())
+        return;
+      deps.push_back({yield.getValues()[resIdx], 0});
+      return;
+    }
+    case ResultTransferKind::DirectOperands: {
+      out.baseDepth = transfer->baseDepth;
+      for (const OperandDependency &dependency :
+           transfer->operandDependencies) {
+        if (dependency.operandIndex >= def->getNumOperands()) {
+          def->emitError("canonical per-result dependency references invalid "
+                         "operand index ")
+              << dependency.operandIndex;
+          failed_ = true;
+          continue;
+        }
+        deps.push_back({def->getOperand(dependency.operandIndex),
+                        dependency.cost});
+      }
+      return;
+    }
+    }
   }
 
-private:
   void buildWireDrivers() {
     func_.walk([&](pyc::AssignOp a) {
       Value dst = a.getDst();
@@ -355,95 +460,6 @@ private:
       wireDrivers_[dst].push_back(a.getSrc());
     });
   }
-
-  DepInfo analyzeBlockArgument(BlockArgument arg) {
-    DepInfo out = emptyInfo(numArgs_);
-    Operation *parent = arg.getOwner() ? arg.getOwner()->getParentOp() : nullptr;
-    if (auto f = dyn_cast_or_null<func::FuncOp>(parent)) {
-      if (f != func_)
-        return out;
-      unsigned idx = static_cast<unsigned>(arg.getArgNumber());
-      if (idx >= numArgs_)
-        return out;
-      out.argDeps.set(idx);
-      out.argDepth[idx] = 0;
-      return out;
-    }
-
-    // Block arguments of pyc.comb map 1:1 to comb inputs.
-    if (auto comb = dyn_cast_or_null<pyc::CombOp>(parent)) {
-      unsigned idx = static_cast<unsigned>(arg.getArgNumber());
-      auto inputs = comb.getInputs();
-      if (idx < inputs.size())
-        return analyze(inputs[idx]);
-      return out;
-    }
-
-    // Unknown region arg; treat as internal base source.
-    out.baseDepth = 0;
-    return out;
-  }
-
-  DepInfo analyzeWire(Value wireVal) {
-    DepInfo out = emptyInfo(numArgs_);
-    auto it = wireDrivers_.find(wireVal);
-    if (it == wireDrivers_.end() || it->second.empty()) {
-      // Undriven wire; treat as internal base source.
-      out.baseDepth = 0;
-      return out;
-    }
-    for (Value src : it->second) {
-      DepInfo srcInfo = analyze(src);
-      mergeMax(out, srcInfo);
-    }
-    return out;
-  }
-
-  DepInfo analyzeCombResult(pyc::CombOp comb, unsigned resIdx) {
-    DepInfo out = emptyInfo(numArgs_);
-    if (comb.getBody().empty())
-      return out;
-    Block &b = comb.getBody().front();
-    auto yield = dyn_cast_or_null<pyc::YieldOp>(b.getTerminator());
-    if (!yield)
-      return out;
-    if (resIdx >= yield.getValues().size())
-      return out;
-    return analyze(yield.getValues()[resIdx]);
-  }
-
-  DepInfo analyzeDirectTransfer(Operation *def,
-                                const ResultTransfer &transfer) {
-    DepInfo out = emptyInfo(numArgs_);
-    out.baseDepth = transfer.baseDepth;
-    for (const OperandDependency &dependency :
-         transfer.operandDependencies) {
-      if (dependency.operandIndex >= def->getNumOperands()) {
-        def->emitError("canonical per-result dependency references invalid "
-                       "operand index ")
-            << dependency.operandIndex;
-        failed_ = true;
-        continue;
-      }
-      DepInfo input = analyze(def->getOperand(dependency.operandIndex));
-      if (input.baseDepth != kUnreachable) {
-        out.baseDepth = std::max(
-            out.baseDepth,
-            addReachableDepth(input.baseDepth, dependency.cost));
-      }
-      for (unsigned argIndex = 0; argIndex < numArgs_; ++argIndex) {
-        if (input.argDepth[argIndex] == kUnreachable)
-          continue;
-        out.argDeps.set(argIndex);
-        out.argDepth[argIndex] = std::max(
-            out.argDepth[argIndex],
-            addReachableDepth(input.argDepth[argIndex], dependency.cost));
-      }
-    }
-    return out;
-  }
-
-private:
   ModuleOp module_;
   func::FuncOp func_;
   CombDepGraphCache &cache_;

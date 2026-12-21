@@ -13,6 +13,7 @@
 #include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/SmallVector.h"
+#include "llvm/ADT/STLFunctionalExtras.h"
 #include "llvm/ADT/Twine.h"
 
 #include <string>
@@ -145,254 +146,19 @@ public:
             clockCache_(clockCache), combCache_(combCache) {}
 
       llvm::BitVector domain(Value v) {
-        if (!v || !isIntType(v.getType()))
-          return emptyDom();
-        if (auto it = domMemo_.find(v); it != domMemo_.end())
-          return it->second;
-        if (!domVisiting_.insert(v).second)
-          return emptyDom();
-
-        llvm::BitVector out = emptyDom();
-
-        if (auto barg = dyn_cast<BlockArgument>(v)) {
-          (void)barg;
-          domVisiting_.erase(v);
-          domMemo_.try_emplace(v, out);
-          return out;
-        }
-
-        Operation *def = v.getDefiningOp();
-        if (!def) {
-          domVisiting_.erase(v);
-          domMemo_.try_emplace(v, out);
-          return out;
-        }
-
-        // Sequential cut points define clock domains.
-        if (auto r = dyn_cast<pyc::RegOp>(def)) {
-          out = domOfClock(r.getClk());
-          domVisiting_.erase(v);
-          domMemo_.try_emplace(v, out);
-          return out;
-        }
-        if (auto delay = dyn_cast<pyc::DelayLineOp>(def)) {
-          out = domOfClock(delay.getClk());
-          domVisiting_.erase(v);
-          domMemo_.try_emplace(v, out);
-          return out;
-        }
-        if (auto f = dyn_cast<pyc::FifoOp>(def)) {
-          out = domOfClock(f.getClk());
-          domVisiting_.erase(v);
-          domMemo_.try_emplace(v, out);
-          return out;
-        }
-        if (auto m = dyn_cast<pyc::SyncMemNMOp>(def)) {
-          out = domOfClock(m.getClk());
-          domVisiting_.erase(v);
-          domMemo_.try_emplace(v, out);
-          return out;
-        }
-        if (auto m = dyn_cast<pyc::AsyncMemNMOp>(def)) {
-          out = domOfClock(m.getClk());
-          domVisiting_.erase(v);
-          domMemo_.try_emplace(v, out);
-          return out;
-        }
-        if (auto c = dyn_cast<pyc::CdcSyncOp>(def)) {
-          out = domOfClock(c.getClk());
-          domVisiting_.erase(v);
-          domMemo_.try_emplace(v, out);
-          return out;
-        }
-        if (auto a = dyn_cast<pyc::AsyncFifoOp>(def)) {
-          unsigned resIdx = 0;
-          if (auto r = dyn_cast<OpResult>(v))
-            resIdx = r.getResultNumber();
-          // Results: (in_ready, out_valid, out_data)
-          if (resIdx == 0)
-            out = domOfClock(a.getInClk());
-          else
-            out = domOfClock(a.getOutClk());
-          domVisiting_.erase(v);
-          domMemo_.try_emplace(v, out);
-          return out;
-        }
-
-        if (isa<arith::ConstantOp, pyc::ConstantOp>(def)) {
-          domVisiting_.erase(v);
-          domMemo_.try_emplace(v, out);
-          return out;
-        }
-
-        if (auto w = dyn_cast<pyc::WireOp>(def)) {
-          (void)w;
-          auto it = wireDrivers_.find(v);
-          if (it != wireDrivers_.end()) {
-            for (Value src : it->second)
-              out |= domain(src);
-          }
-          domVisiting_.erase(v);
-          domMemo_.try_emplace(v, out);
-          return out;
-        }
-
-        if (auto a = dyn_cast<pyc::AliasOp>(def)) {
-          out = domain(a.getIn());
-          domVisiting_.erase(v);
-          domMemo_.try_emplace(v, out);
-          return out;
-        }
-
-        if (auto ra = dyn_cast<pyc::ResetActiveOp>(def)) {
-          out = domain(ra.getRst());
-          domVisiting_.erase(v);
-          domMemo_.try_emplace(v, out);
-          return out;
-        }
-
-        if (auto comb = dyn_cast<pyc::CombOp>(def)) {
-          unsigned resIdx = 0;
-          if (auto r = dyn_cast<OpResult>(v))
-            resIdx = r.getResultNumber();
-          out = domainOfCombResult(comb, resIdx);
-          domVisiting_.erase(v);
-          domMemo_.try_emplace(v, out);
-          return out;
-        }
-
-        if (auto inst = dyn_cast<pyc::InstanceOp>(def)) {
-          unsigned resIdx = 0;
-          if (auto r = dyn_cast<OpResult>(v))
-            resIdx = r.getResultNumber();
-          out = domainOfInstanceResult(inst, resIdx);
-          domVisiting_.erase(v);
-          domMemo_.try_emplace(v, out);
-          return out;
-        }
-
-        // Generic combinational op: union operand domains.
-        for (Value opnd : def->getOperands()) {
-          if (opnd && isIntType(opnd.getType()))
-            out |= domain(opnd);
-          if (opnd && isa<pyc::ResetType>(opnd.getType()))
-            out |= domain(opnd);
-        }
-
-        domVisiting_.erase(v);
-        domMemo_.try_emplace(v, out);
-        return out;
+        return evalDeps(v, domMemo_, domVisiting_, emptyDom(),
+                        [&](Value value, llvm::BitVector &out,
+                            llvm::SmallVectorImpl<Value> &deps) {
+                          collectDomainDeps(value, out, deps);
+                        });
       }
 
       llvm::BitVector argDeps(Value v) {
-        if (!v || !isIntType(v.getType()))
-          return emptyArgs();
-        if (auto it = argMemo_.find(v); it != argMemo_.end())
-          return it->second;
-        if (!argVisiting_.insert(v).second)
-          return emptyArgs();
-
-        llvm::BitVector out = emptyArgs();
-
-        if (auto barg = dyn_cast<BlockArgument>(v)) {
-          Operation *parent = barg.getOwner() ? barg.getOwner()->getParentOp() : nullptr;
-          if (auto f = dyn_cast_or_null<func::FuncOp>(parent)) {
-            if (f == func_) {
-              out.set(static_cast<unsigned>(barg.getArgNumber()));
-              argVisiting_.erase(v);
-              argMemo_.try_emplace(v, out);
-              return out;
-            }
-          }
-
-          if (auto comb = dyn_cast_or_null<pyc::CombOp>(parent)) {
-            unsigned idx = static_cast<unsigned>(barg.getArgNumber());
-            auto inputs = comb.getInputs();
-            if (idx < inputs.size())
-              out = argDeps(inputs[idx]);
-            argVisiting_.erase(v);
-            argMemo_.try_emplace(v, out);
-            return out;
-          }
-
-          argVisiting_.erase(v);
-          argMemo_.try_emplace(v, out);
-          return out;
-        }
-
-        Operation *def = v.getDefiningOp();
-        if (!def) {
-          argVisiting_.erase(v);
-          argMemo_.try_emplace(v, out);
-          return out;
-        }
-
-        if (isSequentialCut(def)) {
-          argVisiting_.erase(v);
-          argMemo_.try_emplace(v, out);
-          return out;
-        }
-
-        if (isa<arith::ConstantOp, pyc::ConstantOp>(def)) {
-          argVisiting_.erase(v);
-          argMemo_.try_emplace(v, out);
-          return out;
-        }
-
-        if (auto w = dyn_cast<pyc::WireOp>(def)) {
-          (void)w;
-          auto it = wireDrivers_.find(v);
-          if (it != wireDrivers_.end()) {
-            for (Value src : it->second)
-              out |= argDeps(src);
-          }
-          argVisiting_.erase(v);
-          argMemo_.try_emplace(v, out);
-          return out;
-        }
-
-        if (auto a = dyn_cast<pyc::AliasOp>(def)) {
-          out = argDeps(a.getIn());
-          argVisiting_.erase(v);
-          argMemo_.try_emplace(v, out);
-          return out;
-        }
-
-        if (auto ra = dyn_cast<pyc::ResetActiveOp>(def)) {
-          out = argDeps(ra.getRst());
-          argVisiting_.erase(v);
-          argMemo_.try_emplace(v, out);
-          return out;
-        }
-
-        if (auto comb = dyn_cast<pyc::CombOp>(def)) {
-          unsigned resIdx = 0;
-          if (auto r = dyn_cast<OpResult>(v))
-            resIdx = r.getResultNumber();
-          out = argDepsOfCombResult(comb, resIdx);
-          argVisiting_.erase(v);
-          argMemo_.try_emplace(v, out);
-          return out;
-        }
-
-        if (auto inst = dyn_cast<pyc::InstanceOp>(def)) {
-          unsigned resIdx = 0;
-          if (auto r = dyn_cast<OpResult>(v))
-            resIdx = r.getResultNumber();
-          out = argDepsOfInstanceResult(inst, resIdx);
-          argVisiting_.erase(v);
-          argMemo_.try_emplace(v, out);
-          return out;
-        }
-
-        for (Value opnd : def->getOperands()) {
-          if (opnd && isIntType(opnd.getType()))
-            out |= argDeps(opnd);
-        }
-
-        argVisiting_.erase(v);
-        argMemo_.try_emplace(v, out);
-        return out;
+        return evalDeps(v, argMemo_, argVisiting_, emptyArgs(),
+                        [&](Value value, llvm::BitVector &out,
+                            llvm::SmallVectorImpl<Value> &deps) {
+                          collectArgDeps(value, out, deps);
+                        });
       }
 
     private:
@@ -420,47 +186,190 @@ public:
         return out;
       }
 
-      llvm::BitVector domainOfCombResult(pyc::CombOp comb, unsigned resIdx) {
-        llvm::BitVector out = emptyDom();
-        if (comb.getBody().empty())
-          return out;
-        Block &b = comb.getBody().front();
-        auto yield = dyn_cast_or_null<pyc::YieldOp>(b.getTerminator());
-        if (!yield)
-          return out;
-        if (resIdx >= yield.getValues().size())
-          return out;
-        return domain(yield.getValues()[resIdx]);
+      // Iterative post-order traversal so deep combinational chains do not
+      // consume the C++ call stack; active-path cycles contribute an empty
+      // domain.
+      llvm::BitVector evalDeps(Value start,
+                               llvm::DenseMap<Value, llvm::BitVector> &memo,
+                               llvm::DenseSet<Value> &visiting,
+                               llvm::BitVector empty,
+                               llvm::function_ref<void(Value, llvm::BitVector &,
+                                                       llvm::SmallVectorImpl<Value> &)>
+                                   prepare) {
+        if (!start || !isIntType(start.getType()))
+          return empty;
+        if (auto it = memo.find(start); it != memo.end())
+          return it->second;
+        if (!visiting.insert(start).second)
+          return empty;
+
+        struct Frame {
+          Value value;
+          llvm::BitVector out;
+          llvm::SmallVector<Value, 4> deps;
+          unsigned nextDep = 0;
+        };
+
+        auto makeFrame = [&](Value v) {
+          Frame frame;
+          frame.value = v;
+          frame.out = empty;
+          prepare(v, frame.out, frame.deps);
+          return frame;
+        };
+
+        llvm::SmallVector<Frame, 16> stack;
+        stack.push_back(makeFrame(start));
+        while (!stack.empty()) {
+          Frame &frame = stack.back();
+          if (frame.nextDep < frame.deps.size()) {
+            Value dep = frame.deps[frame.nextDep++];
+            if (!dep || !isIntType(dep.getType()))
+              continue;
+            if (auto it = memo.find(dep); it != memo.end()) {
+              frame.out |= it->second;
+              continue;
+            }
+            if (!visiting.insert(dep).second)
+              continue;
+            stack.push_back(makeFrame(dep));
+            continue;
+          }
+
+          Frame done = std::move(stack.pop_back_val());
+          visiting.erase(done.value);
+          memo.try_emplace(done.value, done.out);
+          if (stack.empty())
+            return done.out;
+          stack.back().out |= done.out;
+        }
+        return empty;
       }
 
-      llvm::BitVector domainOfInstanceResult(pyc::InstanceOp inst, unsigned resIdx) {
-        llvm::BitVector out = emptyDom();
+      Value combResultValue(pyc::CombOp comb, unsigned resIdx) {
+        if (comb.getBody().empty())
+          return {};
+        Block &b = comb.getBody().front();
+        auto yield = dyn_cast_or_null<pyc::YieldOp>(b.getTerminator());
+        if (!yield || resIdx >= yield.getValues().size())
+          return {};
+        return yield.getValues()[resIdx];
+      }
+
+      void collectDomainDeps(Value v, llvm::BitVector &out,
+                             llvm::SmallVectorImpl<Value> &deps) {
+        if (auto barg = dyn_cast<BlockArgument>(v)) {
+          (void)barg;
+          return;
+        }
+
+        Operation *def = v.getDefiningOp();
+        if (!def)
+          return;
+
+        if (auto r = dyn_cast<pyc::RegOp>(def)) {
+          out = domOfClock(r.getClk());
+          return;
+        }
+        if (auto delay = dyn_cast<pyc::DelayLineOp>(def)) {
+          out = domOfClock(delay.getClk());
+          return;
+        }
+        if (auto f = dyn_cast<pyc::FifoOp>(def)) {
+          out = domOfClock(f.getClk());
+          return;
+        }
+        if (auto m = dyn_cast<pyc::SyncMemNMOp>(def)) {
+          out = domOfClock(m.getClk());
+          return;
+        }
+        if (auto m = dyn_cast<pyc::AsyncMemNMOp>(def)) {
+          out = domOfClock(m.getClk());
+          return;
+        }
+        if (auto c = dyn_cast<pyc::CdcSyncOp>(def)) {
+          out = domOfClock(c.getClk());
+          return;
+        }
+        if (auto a = dyn_cast<pyc::AsyncFifoOp>(def)) {
+          unsigned resIdx = 0;
+          if (auto r = dyn_cast<OpResult>(v))
+            resIdx = r.getResultNumber();
+          // Results: (in_ready, out_valid, out_data)
+          if (resIdx == 0)
+            out = domOfClock(a.getInClk());
+          else
+            out = domOfClock(a.getOutClk());
+          return;
+        }
+        if (isa<arith::ConstantOp, pyc::ConstantOp>(def))
+          return;
+        if (auto w = dyn_cast<pyc::WireOp>(def)) {
+          (void)w;
+          auto it = wireDrivers_.find(v);
+          if (it != wireDrivers_.end())
+            deps.append(it->second.begin(), it->second.end());
+          return;
+        }
+        if (auto a = dyn_cast<pyc::AliasOp>(def)) {
+          deps.push_back(a.getIn());
+          return;
+        }
+        if (auto ra = dyn_cast<pyc::ResetActiveOp>(def)) {
+          deps.push_back(ra.getRst());
+          return;
+        }
+        if (auto comb = dyn_cast<pyc::CombOp>(def)) {
+          unsigned resIdx = 0;
+          if (auto r = dyn_cast<OpResult>(v))
+            resIdx = r.getResultNumber();
+          if (Value y = combResultValue(comb, resIdx))
+            deps.push_back(y);
+          return;
+        }
+        if (auto inst = dyn_cast<pyc::InstanceOp>(def)) {
+          unsigned resIdx = 0;
+          if (auto r = dyn_cast<OpResult>(v))
+            resIdx = r.getResultNumber();
+          collectInstanceDomainDeps(inst, resIdx, out, deps);
+          return;
+        }
+
+        for (Value opnd : def->getOperands()) {
+          if (opnd && (isIntType(opnd.getType()) || isa<pyc::ResetType>(opnd.getType())))
+            deps.push_back(opnd);
+        }
+      }
+
+      void collectInstanceDomainDeps(pyc::InstanceOp inst, unsigned resIdx,
+                                     llvm::BitVector &out,
+                                     llvm::SmallVectorImpl<Value> &deps) {
         auto calleeAttr = inst->getAttrOfType<FlatSymbolRefAttr>("callee");
         if (!calleeAttr) {
           inst.emitError("pyc.instance missing required `callee` attr");
           clockCache_.setError();
-          return out;
+          return;
         }
         auto sym = SymbolTable::lookupSymbolIn(module_, calleeAttr.getValue());
         if (dyn_cast_or_null<pyc::ExtModuleOp>(sym)) {
           // External black-box boundary: the result inherits the union of its
           // operand clock domains (docs/external-modules.md).
           for (Value in : inst.getInputs())
-            out |= domain(in);
-          return out;
+            deps.push_back(in);
+          return;
         }
         auto callee = dyn_cast_or_null<func::FuncOp>(sym);
         if (!callee) {
           inst.emitError("pyc.instance callee is not a func.func symbol: ") << calleeAttr.getValue();
           clockCache_.setError();
-          return out;
+          return;
         }
 
         const FuncClockSummary *calleeSum = clockCache_.getFuncSummary(callee);
         if (!calleeSum)
-          return out;
+          return;
         if (resIdx >= calleeSum->resultDomains.size())
-          return out;
+          return;
 
         const llvm::BitVector &calleeDom = calleeSum->resultDomains[resIdx];
         auto inputs = inst.getInputs();
@@ -480,61 +389,98 @@ public:
           }
           out.set(it->second);
         }
-
-        return out;
       }
 
-      llvm::BitVector argDepsOfCombResult(pyc::CombOp comb, unsigned resIdx) {
-        llvm::BitVector out = emptyArgs();
-        if (comb.getBody().empty())
-          return out;
-        Block &b = comb.getBody().front();
-        auto yield = dyn_cast_or_null<pyc::YieldOp>(b.getTerminator());
-        if (!yield)
-          return out;
-        if (resIdx >= yield.getValues().size())
-          return out;
-        return argDeps(yield.getValues()[resIdx]);
+      void collectArgDeps(Value v, llvm::BitVector &out,
+                          llvm::SmallVectorImpl<Value> &deps) {
+        if (auto barg = dyn_cast<BlockArgument>(v)) {
+          Operation *parent = barg.getOwner() ? barg.getOwner()->getParentOp() : nullptr;
+          if (auto f = dyn_cast_or_null<func::FuncOp>(parent)) {
+            if (f == func_)
+              out.set(static_cast<unsigned>(barg.getArgNumber()));
+            return;
+          }
+          if (auto comb = dyn_cast_or_null<pyc::CombOp>(parent)) {
+            unsigned idx = static_cast<unsigned>(barg.getArgNumber());
+            auto inputs = comb.getInputs();
+            if (idx < inputs.size())
+              deps.push_back(inputs[idx]);
+          }
+          return;
+        }
+
+        Operation *def = v.getDefiningOp();
+        if (!def)
+          return;
+
+        if (isSequentialCut(def))
+          return;
+        if (isa<arith::ConstantOp, pyc::ConstantOp>(def))
+          return;
+        if (auto w = dyn_cast<pyc::WireOp>(def)) {
+          (void)w;
+          auto it = wireDrivers_.find(v);
+          if (it != wireDrivers_.end())
+            deps.append(it->second.begin(), it->second.end());
+          return;
+        }
+        if (auto a = dyn_cast<pyc::AliasOp>(def)) {
+          deps.push_back(a.getIn());
+          return;
+        }
+        if (auto ra = dyn_cast<pyc::ResetActiveOp>(def)) {
+          deps.push_back(ra.getRst());
+          return;
+        }
+        if (auto comb = dyn_cast<pyc::CombOp>(def)) {
+          unsigned resIdx = 0;
+          if (auto r = dyn_cast<OpResult>(v))
+            resIdx = r.getResultNumber();
+          if (Value y = combResultValue(comb, resIdx))
+            deps.push_back(y);
+          return;
+        }
+        if (auto inst = dyn_cast<pyc::InstanceOp>(def)) {
+          unsigned resIdx = 0;
+          if (auto r = dyn_cast<OpResult>(v))
+            resIdx = r.getResultNumber();
+          auto calleeAttr = inst->getAttrOfType<FlatSymbolRefAttr>("callee");
+          if (!calleeAttr) {
+            inst.emitError("pyc.instance missing required `callee` attr");
+            clockCache_.setError();
+            return;
+          }
+          auto sym = SymbolTable::lookupSymbolIn(module_, calleeAttr.getValue());
+          if (dyn_cast_or_null<pyc::ExtModuleOp>(sym)) {
+            // External black-box boundary: depend on every input.
+            for (Value in : inst.getInputs())
+              deps.push_back(in);
+            return;
+          }
+          auto callee = dyn_cast_or_null<func::FuncOp>(sym);
+          if (!callee) {
+            inst.emitError("pyc.instance callee is not a func.func symbol: ") << calleeAttr.getValue();
+            clockCache_.setError();
+            return;
+          }
+          const FuncCombSummary *combSum = combCache_.getFuncSummary(callee);
+          if (!combSum || resIdx >= combSum->results.size())
+            return;
+          const CombResultSummary &rs = combSum->results[resIdx];
+          auto inputs = inst.getInputs();
+          unsigned n = std::min<unsigned>(static_cast<unsigned>(inputs.size()), rs.argDeps.size());
+          for (unsigned i = 0; i < n; ++i) {
+            if (rs.argDeps.test(i))
+              deps.push_back(inputs[i]);
+          }
+          return;
+        }
+
+        for (Value opnd : def->getOperands()) {
+          if (opnd && isIntType(opnd.getType()))
+            deps.push_back(opnd);
+        }
       }
-
-      llvm::BitVector argDepsOfInstanceResult(pyc::InstanceOp inst, unsigned resIdx) {
-        llvm::BitVector out = emptyArgs();
-
-        auto calleeAttr = inst->getAttrOfType<FlatSymbolRefAttr>("callee");
-        if (!calleeAttr) {
-          inst.emitError("pyc.instance missing required `callee` attr");
-          clockCache_.setError();
-          return out;
-        }
-        auto sym = SymbolTable::lookupSymbolIn(module_, calleeAttr.getValue());
-        if (dyn_cast_or_null<pyc::ExtModuleOp>(sym)) {
-          // External black-box boundary: depend on every input.
-          for (Value in : inst.getInputs())
-            out |= argDeps(in);
-          return out;
-        }
-        auto callee = dyn_cast_or_null<func::FuncOp>(sym);
-        if (!callee) {
-          inst.emitError("pyc.instance callee is not a func.func symbol: ") << calleeAttr.getValue();
-          clockCache_.setError();
-          return out;
-        }
-
-        const FuncCombSummary *combSum = combCache_.getFuncSummary(callee);
-        if (!combSum || resIdx >= combSum->results.size())
-          return out;
-
-        const CombResultSummary &rs = combSum->results[resIdx];
-        auto inputs = inst.getInputs();
-        unsigned n = std::min<unsigned>(static_cast<unsigned>(inputs.size()), rs.argDeps.size());
-        for (unsigned i = 0; i < n; ++i) {
-          if (!rs.argDeps.test(i))
-            continue;
-          out |= argDeps(inputs[i]);
-        }
-        return out;
-      }
-
       ModuleOp module_;
       func::FuncOp func_;
       FuncClockSummary &sum_;
