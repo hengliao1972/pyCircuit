@@ -82,10 +82,9 @@ public:
   }
 
   bool empty() const noexcept {
-    for (std::uint64_t word : words_) {
+    for (std::uint64_t word : words_)
       if (word != 0)
         return false;
-    }
     return true;
   }
 

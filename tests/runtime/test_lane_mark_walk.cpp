@@ -3,12 +3,14 @@
 // can change with no comb activity at all -- first edge, reset, and an en 0->1
 // transition. These cases pin that contract.
 #include <cstdint>
+#include <random>
 #include <cstdio>
 #include <initializer_list>
 #include <array>
 #include <utility>
 #include <vector>
 
+#include "pyc_primitives.hpp"
 #include "pyc_bits.hpp"
 #include "pyc_state_loop.hpp"
 
@@ -166,6 +168,80 @@ int main() {
       f.loop.fused_commit(comb);
       check(pending == 1ull && *flag == go,
             "probe-bound loop re-arms its bit and keeps the flag current");
+    }
+  }
+
+  // (6) one-lane fused_commit(): under the emitter's arming contract (a lane
+  //     is marked when its next value publishes a change; a loop is visited
+  //     when its next value, rst or en may have changed) the inline path
+  //     matches the per-object register, fanout marks and visit bit included.
+  for (unsigned variant = 0; variant < 8; ++variant) {
+    const bool fanout = (variant & 1u) != 0;
+    const bool always = (variant & 2u) != 0;
+    const bool probe = (variant & 4u) != 0;
+    struct Comb {
+      std::uint64_t words[64] = {};
+      void markWordUnchecked(unsigned w, std::uint64_t m) { words[w] |= m; }
+    } comb;
+    std::mt19937_64 rng(0x1BADB002u + variant);
+    Wire<1> clk{0}, rst{0}, en{1};
+    Wire<128> q{0}, qRef{0}, d{5}, init{9};
+    pycReg<128> ref(clk, rst, en, d, init, qRef);
+    RegLoop loop;
+    loop.add_lanes({{q.data(), d.data(), &rst, &en, init.data(), 2u}});
+    std::uint64_t marks = 0, pending = 0;
+    const std::array<unsigned, 2> offs{{0u, 3u}};
+    const std::pair<unsigned, std::uint64_t> entries[3] = {
+        {0u, 0x800000ull}, {49u, 0x20000000000ull}, {49u, 0x1ull}};
+    const std::pair<unsigned, std::uint64_t> alwaysEntry[1] = {{0u, 1ull}};
+    if (fanout)
+      loop.set_fused_commit(&marks, alwaysEntry, always ? 1u : 0u, offs.data(),
+                            entries, 1u, 1ull, &pending, 1ull);
+    else
+      loop.set_fused_commit(&marks, nullptr, 0u, nullptr, nullptr, 1u, 0x0ull,
+                            &pending, 1ull);
+    bool *flag = probe ? loop.lane_pending(0) : nullptr;
+    bool prev = false, visited = false, rstSeen = false, enSeen = true;
+    Wire<128> dAtVisit{5};
+    for (unsigned c = 0; c < 4000; ++c) {
+      const bool now = (c % 5) != 2;
+      clk = Wire<1>{now ? 1u : 0u};
+      rst = Wire<1>{(c % 23) == 5 ? 1u : 0u};
+      en = Wire<1>{(c % 7) == 3 ? 0u : 1u};
+      if (rng() % 2 == 0)
+        d = Wire<128>{rng()};
+      comb = Comb{};
+      const bool rise = now && !prev;
+      prev = now;
+      ref.tick_sample();
+      const bool changed = ref.tick_commit();
+      if (rise) {
+        const bool dArms = d != dAtVisit;
+        const bool ctlArms =
+            rst.toBool() || rstSeen || (en.toBool() != enSeen);
+        if (!visited || always || ctlArms || dArms || (pending & 1ull)) {
+          rstSeen = rst.toBool();
+          enSeen = en.toBool();
+          marks = (fanout && !always && dArms) ? 1ull : 0ull;
+          pending = 0;
+          loop.fused_commit(comb);
+          check(pending == ((probe && fanout) ? 1ull : 0ull),
+                "one-lane visit leaves the visit bit as the contract says");
+          if (probe)
+            check(*flag == (rst.toBool() | en.toBool()),
+                  "one-lane visit keeps the bound flag current");
+          dAtVisit = d;
+          visited = true;
+        }
+      }
+      check(!(q != qRef), "one-lane fused loop tracks the per-object register");
+      Comb expected;
+      if (fanout && changed)
+        for (const auto &e : entries)
+          expected.markWordUnchecked(e.first, e.second);
+      for (unsigned w = 0; w < 64; ++w)
+        check(comb.words[w] == expected.words[w],
+              "one-lane fused visit marks exactly a change of q");
     }
   }
 
