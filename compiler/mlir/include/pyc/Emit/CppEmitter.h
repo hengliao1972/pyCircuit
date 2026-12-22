@@ -76,6 +76,9 @@ struct CppEmitterOptions {
   // Chunk fused comb helpers to avoid single mega-functions that dominate
   // downstream C++ TU cost even after file sharding. 0 disables chunking.
   unsigned combChunkNodes = 0;
+  // Branch publish when a comb result has at least this many marks; 0 keeps
+  // the branchless change mask. The single-mark fast path is separate.
+  unsigned publishBranchThreshold = 2;
   // Sibling-instance parallelism (1 = serial and byte-identical to the serial
   // emitter, 0 = one worker per hardware core capped at the max fork width,
   // N >= 2 = fork the independent instances of one stage onto an N-way

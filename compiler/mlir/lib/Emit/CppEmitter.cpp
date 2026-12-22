@@ -1222,7 +1222,8 @@ static void emitCombResultPublish(
     pyc::CombOp comb, unsigned resultIndex, Value candidate,
     llvm::raw_ostream &os, NameTable &nt, const EmissionSchedule &schedule,
     const llvm::DenseMap<Operation *, unsigned> &combIndices,
-    const llvm::SmallVector<LaneMark> *laneMarks = nullptr) {
+    const llvm::SmallVector<LaneMark> *laneMarks = nullptr,
+    unsigned branchThreshold = 0) {
   Value result = comb.getResult(resultIndex);
   std::string resultName = nt.get(result);
   const std::string &candName = nt.get(candidate);
@@ -1243,6 +1244,19 @@ static void emitCombResultPublish(
                            : fanout.front().second)
        << "ull : 0ull);\n";
     os << "    " << resultName << " = " << candName << ";\n";
+    return;
+  }
+  const unsigned markCount =
+      static_cast<unsigned>(fanout.size()) +
+      (laneMarks ? static_cast<unsigned>(laneMarks->size()) : 0);
+  if (branchThreshold != 0 && markCount >= branchThreshold) {
+    // Branch publish: skip every mark update when the result is unchanged.
+    os << "    if (" << resultName << " != " << candName << ") {\n";
+    os << "      " << resultName << " = " << candName << ";\n";
+    emitMetadataCombFanout(result, os, schedule, combIndices, nt, "      ", false);
+    if (laneMarks)
+      emitLaneMarks(*laneMarks, os, "      ");
+    os << "    }\n";
     return;
   }
   // Branchless publish: the change mask gates every mark instead of a branch.
@@ -1391,7 +1405,8 @@ static LogicalResult emitCombMethod(pyc::CombOp comb,
           resultMarks = &it->second;
       }
       emitCombResultPublish(comb, static_cast<unsigned>(i), v, os, nt,
-                             schedule, combIndices, resultMarks);
+                             schedule, combIndices, resultMarks,
+                             opts.publishBranchThreshold);
     }
     os << "  }\n\n";
     return success();
@@ -1448,7 +1463,8 @@ static LogicalResult emitCombMethod(pyc::CombOp comb,
         resultMarks = &it->second;
     }
     emitCombResultPublish(comb, static_cast<unsigned>(i), v, os, nt,
-                          schedule, combIndices, resultMarks);
+                          schedule, combIndices, resultMarks,
+                          opts.publishBranchThreshold);
   }
   for (Operation *op : combOps) {
     if (emitted.count(op))
