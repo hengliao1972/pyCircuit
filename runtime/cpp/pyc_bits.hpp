@@ -116,6 +116,10 @@ public:
   constexpr Bits() = default;
 
   constexpr explicit Bits(word_type low) {
+    if constexpr (kWords == 1) {
+      words_[0] = low & topMask();
+      return;
+    }
     words_.fill(0);
     words_[0] = low;
     maskTop();
@@ -172,6 +176,10 @@ public:
 
   friend constexpr Bits operator+(Bits a, Bits b) {
     Bits out;
+    if constexpr (kWords == 1) {
+      out.words_[0] = (a.words_[0] + b.words_[0]) & topMask();
+      return out;
+    }
     word_type carry = 0;
     for (unsigned i = 0; i < kWords; i++) {
       unsigned __int128 sum = static_cast<unsigned __int128>(a.words_[i]) + static_cast<unsigned __int128>(b.words_[i]) +
@@ -185,6 +193,10 @@ public:
 
   friend constexpr Bits operator-(Bits a, Bits b) {
     Bits out;
+    if constexpr (kWords == 1) {
+      out.words_[0] = (a.words_[0] - b.words_[0]) & topMask();
+      return out;
+    }
     word_type borrow = 0;
     for (unsigned i = 0; i < kWords; i++) {
       unsigned __int128 ai = static_cast<unsigned __int128>(a.words_[i]);
@@ -199,6 +211,10 @@ public:
 
   friend inline Bits operator*(Bits a, Bits b) {
     Bits out;
+    if constexpr (kWords == 1) {
+      out.words_[0] = (a.words_[0] * b.words_[0]) & topMask();
+      return out;
+    }
     out.words_.fill(0);
     for (unsigned i = 0; i < kWords; i++) {
       unsigned __int128 carry = 0;
@@ -217,6 +233,10 @@ public:
 
   friend Bits operator&(Bits a, Bits b) {
     Bits out;
+    if constexpr (kWords == 1) {
+      out.words_[0] = (a.words_[0] & b.words_[0]) & topMask();
+      return out;
+    }
 #if PYC_SIMD_NEON
     if constexpr (kWords >= 2) {
       simd::bitwise_and(out.words_.data(), a.words_.data(), b.words_.data(), kWords);
@@ -232,6 +252,10 @@ public:
 
   friend Bits operator|(Bits a, Bits b) {
     Bits out;
+    if constexpr (kWords == 1) {
+      out.words_[0] = (a.words_[0] | b.words_[0]) & topMask();
+      return out;
+    }
 #if PYC_SIMD_NEON
     if constexpr (kWords >= 2) {
       simd::bitwise_or(out.words_.data(), a.words_.data(), b.words_.data(), kWords);
@@ -247,6 +271,10 @@ public:
 
   friend Bits operator^(Bits a, Bits b) {
     Bits out;
+    if constexpr (kWords == 1) {
+      out.words_[0] = (a.words_[0] ^ b.words_[0]) & topMask();
+      return out;
+    }
 #if PYC_SIMD_NEON
     if constexpr (kWords >= 2) {
       simd::bitwise_xor(out.words_.data(), a.words_.data(), b.words_.data(), kWords);
@@ -262,6 +290,10 @@ public:
 
   friend Bits operator~(Bits a) {
     Bits out;
+    if constexpr (kWords == 1) {
+      out.words_[0] = (~a.words_[0]) & topMask();
+      return out;
+    }
 #if PYC_SIMD_NEON
     if constexpr (kWords >= 2) {
       simd::bitwise_not(out.words_.data(), a.words_.data(), kWords);
@@ -276,6 +308,8 @@ public:
   }
 
   friend bool operator==(Bits a, Bits b) {
+    if constexpr (kWords == 1)
+      return a.words_[0] == b.words_[0];
 #if PYC_SIMD_NEON
     if constexpr (kWords >= 2)
       return simd::bitwise_eq(a.words_.data(), b.words_.data(), kWords);
@@ -290,6 +324,8 @@ public:
   friend bool operator!=(Bits a, Bits b) { return !(a == b); }
 
   friend constexpr bool operator<(Bits a, Bits b) {
+    if constexpr (kWords == 1)
+      return a.words_[0] < b.words_[0];
     for (unsigned i = 0; i < kWords; i++) {
       unsigned idx = (kWords - 1u) - i;
       if (a.words_[idx] < b.words_[idx])
@@ -372,6 +408,8 @@ constexpr Wire<Width> shl(Wire<Width> v, unsigned amount) {
   if (amount >= Width)
     return Wire<Width>(0);
 
+  if constexpr (Wire<Width>::kWords == 1)
+    return Wire<Width>(v.value() << amount);
   Wire<Width> out;
   unsigned wordShift = amount / Wire<Width>::kWordBits;
   unsigned bitShift = amount % Wire<Width>::kWordBits;
@@ -396,6 +434,8 @@ constexpr Wire<Width> lshr(Wire<Width> v, unsigned amount) {
   if (amount >= Width)
     return Wire<Width>(0);
 
+  if constexpr (Wire<Width>::kWords == 1)
+    return Wire<Width>(v.value() >> amount);
   Wire<Width> out;
   unsigned wordShift = amount / Wire<Width>::kWordBits;
   unsigned bitShift = amount % Wire<Width>::kWordBits;
@@ -587,6 +627,8 @@ struct SumWidth<W0, Rest...> {
 template <unsigned OutWidth, unsigned InWidth>
 constexpr Wire<OutWidth> trunc(Wire<InWidth> v) {
   static_assert(OutWidth <= InWidth, "trunc requires OutWidth <= InWidth");
+  if constexpr (OutWidth <= 64 && InWidth <= 64)
+    return Wire<OutWidth>(v.value());
   Wire<OutWidth> out;
   for (unsigned i = 0; i < Wire<OutWidth>::kWords; i++)
     out.setWord(i, v.word(i));
@@ -596,6 +638,8 @@ constexpr Wire<OutWidth> trunc(Wire<InWidth> v) {
 template <unsigned OutWidth, unsigned InWidth>
 constexpr Wire<OutWidth> zext(Wire<InWidth> v) {
   static_assert(OutWidth >= InWidth, "zext requires OutWidth >= InWidth");
+  if constexpr (OutWidth <= 64 && InWidth <= 64)
+    return Wire<OutWidth>(v.value());
   Wire<OutWidth> out;
   for (unsigned i = 0; i < Wire<OutWidth>::kWords; i++)
     out.setWord(i, v.word(i));
@@ -606,6 +650,16 @@ template <unsigned OutWidth, unsigned InWidth>
 constexpr Wire<OutWidth> sext(Wire<InWidth> v) {
   static_assert(OutWidth >= InWidth, "sext requires OutWidth >= InWidth");
 
+  if constexpr (OutWidth <= 64 && InWidth <= 64) {
+    std::uint64_t x = v.value();
+    if constexpr (OutWidth > InWidth) {
+      if ((x >> (InWidth - 1u)) & 1u)
+        x |= ((OutWidth >= 64) ? ~std::uint64_t{0}
+                               : ((std::uint64_t{1} << OutWidth) - 1)) &
+             ~((std::uint64_t{1} << InWidth) - 1);
+    }
+    return Wire<OutWidth>(x);
+  }
   Wire<OutWidth> out;
   for (unsigned i = 0; i < Wire<OutWidth>::kWords; i++)
     out.setWord(i, v.word(i));
@@ -625,6 +679,10 @@ constexpr Wire<OutWidth> sext(Wire<InWidth> v) {
 
 template <unsigned OutWidth, unsigned InWidth>
 constexpr Wire<OutWidth> extract(Wire<InWidth> v, unsigned lsb) {
+  if constexpr (InWidth <= 64 && OutWidth <= 64) {
+    std::uint64_t x = (lsb >= InWidth) ? 0 : (v.value() >> lsb);
+    return Wire<OutWidth>(x);
+  }
   return trunc<OutWidth, InWidth>(lshr<InWidth>(v, lsb));
 }
 
@@ -636,6 +694,8 @@ constexpr Wire<A> concat(Wire<A> a) {
 template <unsigned A, unsigned B>
 constexpr Wire<A + B> concat(Wire<A> a, Wire<B> b) {
   static_assert(A > 0 && B > 0, "concat inputs must be non-zero width");
+  if constexpr (A + B <= 64)
+    return Wire<A + B>((a.value() << B) | b.value());
   Wire<A + B> aa = zext<A + B, A>(a);
   Wire<A + B> bb = zext<A + B, B>(b);
   return shl<A + B>(aa, B) | bb;

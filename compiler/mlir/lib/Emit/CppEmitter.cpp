@@ -618,6 +618,12 @@ static LogicalResult emitCombAssign(Operation &op, llvm::raw_ostream &os, NameTa
     unsigned words = (w + 63u) / 64u;
     assignExpr(c.getResult(), c.getType(), os, nt,
                [&](llvm::raw_ostream &e) {
+                 if (words == 1) {
+                   e << "pyc::cpp::Wire<" << w << ">(0x"
+                     << llvm::utohexstr(bits.extractBitsAsZExtValue(w, 0u))
+                     << "ull)";
+                   return;
+                 }
                  e << "pyc::cpp::Wire<" << w << ">({";
                  for (unsigned i = 0; i < words; ++i) {
                    if (i)
@@ -640,6 +646,11 @@ static LogicalResult emitCombAssign(Operation &op, llvm::raw_ostream &os, NameTa
     unsigned words = (w + 63u) / 64u;
     assignExpr(c.getResult(), c.getType(), os, nt,
                [&](llvm::raw_ostream &e) {
+                 if (words == 1) {
+                   e << "pyc::cpp::Wire<" << w << ">(0x"
+                     << llvm::utohexstr(v.getRawData()[0]) << "ull)";
+                   return;
+                 }
                  e << "pyc::cpp::Wire<" << w << ">({";
                  for (unsigned i = 0; i < words; i++) {
                    if (i)
