@@ -3291,3 +3291,73 @@ or invalidate probe paths.
 
 **Source**
 - Follow-up in #linx-core (2026-03-01): "好继续补" after incremental build decisions.
+
+## Decision 0148: State write-intent probes read the storage itself at the post-transfer observation point
+
+**Status:** Accepted
+
+**Context / Goal**
+Decision 0053 requires an explicit "a write happened" signal independent of whether
+the value changed, which needs both a validity flag and the written value. Two-phase
+state only publishes `q` at `transfer()`, so probes were bound to a sampled-next-value
+copy (`qNext`) held next to every register. For the single-phase (tick-fused) lanes
+that copy exists purely for observation: nobody reads it unless a trace writer is
+attached, yet it is stored every edge.
+
+**Decision (strong constraint / required changes)**
+- Write-intent probes for state in a `RegLoop` bind the lane's own `q` as write data
+  and declare `write_post_transfer`; the trace writer emits those `Write` events in
+  the transfer (`XFER-OBS`) phase block.
+- Write data that is captured at the edge (memory write ports, delay heads, registers
+  still on the per-object two-phase path) stays in the tick (`TICK-OBS`) block.
+- The write-intent validity flag MUST remain observable at `XFER-OBS`: `commit()` does
+  not clear it per lane; the next edge's compute overwrites it. A per-edge
+  "commit already applied" guard keeps the falling-edge `commit()` O(1).
+- A probe MUST NOT require an extra copy of authoritative state. New observation
+  surfaces read the storage, they do not shadow it.
+
+**Implications**
+- The observation-only copy of state disappears for single-phase lanes, along with the
+  per-lane write-intent mirror bookkeeping.
+- Within a cycle the `Write` chunks now appear after the commit `CycleBegin` boundary.
+  The stream stays self-describing (the phase boundary carries the observation point),
+  so the schema id does not change.
+- Tick-fused lanes keep their validity flag from the in-compute commit until the next
+  edge; it is therefore only defined at an edge's post-transfer point. Writers must
+  sample at an observation point, never mid-cycle.
+
+**Source**
+- Single-phase commit simplification: make the fused update path the mainline and let
+  the two-phase path be the fallback for feedback, memories, delay lines and CDC.
+
+## Decision 0149: Byte-addressed memory is one N-read × M-write op with explicit static init
+
+**Status:** Accepted
+
+**Context / Goal**
+`pyc.byte_mem` is a 1R1W prototype. Chisel `Mem` needs N asynchronous reads and
+M writes, and ROM-style arrays need contents at time 0 instead of a deep mux
+tree. Keeping the old op name would hide both the port shape and the new init
+contract.
+
+**Decision (strong constraint / required changes)**
+- Replace `pyc.byte_mem` with `pyc.async_mem_nm` (no compatibility alias):
+  combinational read, synchronous byte-enable write, byte-addressed `depth`,
+  N read ports (optional `ren` output gate) and M write ports. Higher write
+  index wins a same-address conflict; reads observe the pre-transfer array
+  (Decision 0114/0122 default RDW).
+- Both `pyc.async_mem_nm` and `pyc.sync_mem_nm` accept an optional `init`
+  hex string attribute in address order. Async length is `depth` bytes; sync
+  length is `depth * ceil(dataWidth/8)` bytes (each entry little-endian).
+  Init is visible at time 0 and is not cleared by reset (Decision 0115).
+- Verifiers reject malformed init length/hex, invalid port counts and type
+  mismatches. Backends lower init explicitly: C++ constructor data; Verilog
+  `initial` from an `INIT_LEN`/`INIT_DATA` parameter (no external file).
+- Dead-state elimination must not erase a memory that carries `init` or whose
+  read results are still used.
+
+**Implications**
+- Hard break for textual `.pyc` users of `pyc.byte_mem`; migrate to
+  `pyc.async_mem_nm` with one read port.
+- Large inline init grows generated sources; the async primitive keeps
+  `INIT_MEMH` for external images.

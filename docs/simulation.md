@@ -6,7 +6,7 @@ pyCircuit 的 C++ 仿真引擎采用 **静态编译-直接执行 (Compiled-Code 
 而非传统 Verilog/VHDL 仿真器常用的 **事件驱动 (Event-Driven Simulation)** 模型。
 
 整个 RTL 设计被编译为一个 **单一 C++ 结构体**，内含所有信号（`Wire<N>`）、
-寄存器实例（`pyc_reg`）以及组合逻辑求值函数（`eval()`/`tick()`）。
+寄存器实例（`pyc_reg`）以及组合逻辑求值函数（`eval()`/`tick_sample()`）。
 仿真通过反复调用这些方法来推进时钟周期，在主机 CPU 上直接执行原生 C++ 代码。
 
 ```
@@ -21,7 +21,7 @@ pyCircuit 的 C++ 仿真引擎采用 **静态编译-直接执行 (Compiled-Code 
 │    时钟管理 / reset 协议 / VCD 波形 / 二进制 Trace        │
 ├─────────────────────────────────────────────────────────┤
 │  生成的 DUT 结构体 (*_gen.hpp)                           │
-│    Wire<N> 信号成员 / eval() / tick()                    │
+│    Wire<N> 信号成员 / eval() / tick_sample()             │
 ├─────────────────────────────────────────────────────────┤
 │  运行时库 (pyc_bits.hpp, pyc_primitives.hpp, ...)        │
 │    Wire<N> 位向量 / pyc_reg / pyc_fifo / pyc_sync_mem   │
@@ -61,7 +61,7 @@ class pyc_reg {
     Wire<Width> qNext{};
     bool pending = false;
 
-    void tick_compute();  // 阶段1: 检测上升沿，计算 qNext
+    void tick_sample();  // 阶段1: 检测上升沿，计算 qNext
     void tick_commit();   // 阶段2: 原子提交 q = qNext
 };
 ```
@@ -76,8 +76,8 @@ class pyc_reg {
 │                                                               │
 │  1. eval()           — 组合逻辑前向求值（输入→输出）           │
 │  2. clock toggle     — 翻转时钟信号                           │
-│  3. tick()           — 时序逻辑更新                           │
-│     3a. tick_compute() × 所有寄存器  — 计算下一状态            │
+│  3. tick_sample()    — 时序逻辑更新                           │
+│     3a. tick_sample() × 所有寄存器  — 计算下一状态            │
 │     3b. tick_commit()  × 所有寄存器  — 原子写入                │
 │  4. eval()           — 组合逻辑重新稳定（反映新寄存器值）      │
 │  5. VCD dump (可选)                                           │
@@ -93,7 +93,7 @@ comb → clk=1 → tick_posedge → transfer → comb → clk=0 → tick_negedge
 
 快速路径支持 SFINAE 检测 DUT 的 `tick_posedge()` / `tick_negedge()` 方法。
 如果 DUT 提供了分离的时钟边沿方法，下降沿仅执行轻量级 `clkPrev` 更新，
-避免对所有寄存器执行完整的 `tick_compute()` 检查。
+避免对所有寄存器执行完整的 `tick_sample()` 检查。
 
 ### 3.1 eval() 组合逻辑求值
 
@@ -118,16 +118,16 @@ void eval() {
 通过可选的 **信号变化检测 (Change Detection)** 机制，可以在输入未变化时
 跳过 `eval()` 调用，形成混合 compiled/event 模型（参见 §5.6）。
 
-### 3.2 tick() 时序更新
+### 3.2 tick_sample() 时序更新
 
-`tick()` 采用经典的 **两阶段更新协议**（compute-then-commit），
+`tick_sample()` 采用经典的 **两阶段更新协议**（compute-then-commit），
 确保寄存器间无顺序依赖：
 
 ```cpp
-void tick() {
+void tick_sample() {
     // Phase 1: 所有寄存器并行计算下一状态
-    pyc_reg_271_inst.tick_compute();
-    pyc_reg_272_inst.tick_compute();
+    pyc_reg_271_inst.tick_sample();
+    pyc_reg_272_inst.tick_sample();
     ...  // × 256 个寄存器
     // Phase 2: 所有寄存器原子提交
     pyc_reg_271_inst.tick_commit();
@@ -173,7 +173,7 @@ void tick() {
 | Wire<N> 信号成员 | ~17,590 |
 | 寄存器实例 (pyc_reg) | 256 |
 | 组合逻辑函数 (eval_comb) | 131 |
-| tick_compute/commit 调用 | 各 256 次 |
+| tick_sample/tick_commit 调用 | 各 256 次 |
 
 ### 5.3 性能数据
 
@@ -228,7 +228,7 @@ ARM NEON 加速路径。每次处理 128 bit（2 × uint64_t）：
 #### (2) pyc_reg 优化 (`pyc_primitives.hpp`)
 
 - 使用 `__builtin_expect` 标注分支概率（negedge 远多于 posedge）
-- 减少 `tick_compute` 中的分支数量
+- 减少 `tick_sample` 中的分支数量
 - `tick_commit` 仅在 `pending` 时执行写入
 
 #### (3) Profile-Guided Optimization (PGO)
@@ -299,7 +299,7 @@ if (fp.check_and_capture()) {
 
 **`pyc_reg::posedge_tick_compute()` / `negedge_update()`** — 分离的
 时钟边沿方法。posedge 路径跳过 clkPrev 检查（调用者保证上升沿），
-negedge 路径仅更新 clkPrev 标记，避免 256 次无效的 tick_compute 调用。
+negedge 路径仅更新 clkPrev 标记，避免 256 次无效的 tick_sample 调用。
 
 #### RegisterFile 变化检测实测数据
 
@@ -407,23 +407,23 @@ eval_comb_6 ──── 需要两个子图的结果 → 单线程
 **预期收益**: 对大型设计（eval 耗时 > 100 μs/cycle）可能有 1.5-3× 加速。
 对 RegisterFile 规模的设计，预期收益有限。
 
-#### 方向 B: tick() 内部并行化（寄存器更新并行）
+#### 方向 B: tick_sample() 内部并行化（寄存器更新并行）
 
 ```
-Thread 0: tick_compute() for reg[0..127]
-Thread 1: tick_compute() for reg[128..255]
+Thread 0: tick_sample() for reg[0..127]
+Thread 1: tick_sample() for reg[128..255]
 ──── barrier ────
 Thread 0: tick_commit() for reg[0..127]
 Thread 1: tick_commit() for reg[128..255]
 ```
 
-**可行性**: 高。寄存器的 tick_compute 互相独立（只读共享状态，
+**可行性**: 高。寄存器的 tick_sample 互相独立（只读共享状态，
 写入各自的 qNext），天然适合数据并行。
 
 **挑战**:
-- tick() 通常只占每周期执行时间的一小部分（< 10%），
+- tick_sample() 通常只占每周期执行时间的一小部分（< 10%），
   大部分时间在 eval()
-- 256 个寄存器的 tick_compute 每个仅几十纳秒，
+- 256 个寄存器的 tick_sample 每个仅几十纳秒，
   线程池调度开销可能 > 实际计算
 
 **预期收益**: 微乎其微（< 5%）。除非寄存器数量极大（> 10K）。
