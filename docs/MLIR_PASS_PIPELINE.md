@@ -18,7 +18,7 @@
 | --- | --- | --- | --- | --- |
 | 1 | `pyc-check-frontend-contract` | module | 校验前端契约属性、模块元数据与输入 IR 是否属于受支持的 pyCircuit 前端。 | 始终 |
 | 2 | `pyc-inline-functions` | module | 内联标记为 `pyc.kind="function"` 的辅助函数调用。 | 始终 |
-| 3 | `pyc-flatten-instances` | module | 将 `pyc.instance` 层级扁平化。 | 仅 `--flatten` |
+| 3 | `pyc-flatten-instances` | module | 将 `pyc.instance` 层级扁平化；将非顶层函数标为 `private`，交由随后的 `symbol-dce` 清理。 | 仅 `--flatten` |
 | 4 | `pyc-check-hierarchy-discipline` | module | 检查模块层级、内联策略与 hierarchy policy 是否一致。 | 始终 |
 | 5 | `symbol-dce` | module | 删除不可达或未引用的符号。 | 始终 |
 | 6 | MLIR inliner | module | 依照 inline policy 内联可内联的函数/调用。 | inline policy 启用时 |

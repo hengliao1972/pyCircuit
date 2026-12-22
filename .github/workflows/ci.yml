@@ -234,6 +234,9 @@ jobs:
             PYC_GATE_RUN_ID="${PYC_GATE_RUN_ID}/flatten-ctor" \
             bash flows/scripts/run_flatten_ctor_gate.sh
           PYCC="$PYC_TOOLCHAIN_ROOT/bin/pycc" \
+          PYC_OPT="$PYC_TOOLCHAIN_ROOT/bin/pyc-opt" \
+            bash compiler/mlir/test/flatten_prune_smoke.sh
+          PYCC="$PYC_TOOLCHAIN_ROOT/bin/pycc" \
             bash compiler/mlir/test/change_schedule_gate.sh
           PYCC="$PYC_TOOLCHAIN_ROOT/bin/pycc" \
             bash compiler/mlir/test/comb_dirty_scheduler_smoke.sh
