@@ -87,4 +87,12 @@ python3 "${TEST}/check_state_delay_tap_models.py" \
 python3 "${TEST}/check_state_retime_models.py" \
   --pycc "${PYCC}" --cxx "${CXX:-c++}"
 
+# The model-level eval gate must leave evaluated results unchanged.
+"${PYCC}" "${TEST}/eval_gate_model.mlir" --emit=cpp -o "${TMP_DIR}/eval-gate.hpp"
+grep -q '_pyc_eval_gate_valid' "${TMP_DIR}/eval-gate.hpp"
+"${CXX:-c++}" -std=c++17 -O2 -I"${ROOT}/runtime" \
+  -DMODEL_HEADER="\"${TMP_DIR}/eval-gate.hpp\"" \
+  "${TEST}/eval_gate_model.cpp" -o "${TMP_DIR}/eval-gate"
+"${TMP_DIR}/eval-gate"
+
 echo "state_codegen_smoke: PASS"
