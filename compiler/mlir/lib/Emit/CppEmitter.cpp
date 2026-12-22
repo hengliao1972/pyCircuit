@@ -600,6 +600,62 @@ static std::string delayTapReadExpr(
   return inst + "->tap(" + std::to_string(depth) + "u)";
 }
 
+// Initialiser expression for an integer constant op: a Wire<N> constructed
+// from its little-endian 64-bit words, e.g. pyc::cpp::Wire<8>({0x7ull}).
+// Empty if op is not a supported integer constant. The same text serves as
+// the default member initialiser of a top-level constant and as the
+// right-hand side of a constant assignment inside a comb.
+static std::string constantInitExpr(Operation &op) {
+  std::string expr;
+  llvm::raw_string_ostream e(expr);
+  if (auto c = dyn_cast<arith::ConstantOp>(op)) {
+    auto value = dyn_cast<IntegerAttr>(c.getValue());
+    unsigned w = bitWidth(c.getType());
+    if (!value || w == 0)
+      return {};
+    const llvm::APInt &bits = value.getValue();
+    unsigned words = (w + 63u) / 64u;
+    if (words == 1) {
+      e << "pyc::cpp::Wire<" << w << ">(0x"
+        << llvm::utohexstr(bits.extractBitsAsZExtValue(w, 0u)) << "ull)";
+      return expr;
+    }
+    e << "pyc::cpp::Wire<" << w << ">({";
+    for (unsigned i = 0; i < words; ++i) {
+      if (i)
+        e << ", ";
+      e << "0x"
+        << llvm::utohexstr(bits.extractBitsAsZExtValue(
+               std::min(64u, w - i * 64u), i * 64u))
+        << "ull";
+    }
+    e << "})";
+    return expr;
+  }
+  if (auto c = dyn_cast<pyc::ConstantOp>(op)) {
+    unsigned w = bitWidth(c.getType());
+    if (w == 0)
+      return {};
+    auto v = c.getValueAttr().getValue();
+    unsigned words = (w + 63u) / 64u;
+    if (words == 1) {
+      e << "pyc::cpp::Wire<" << w << ">(0x"
+        << llvm::utohexstr(v.getRawData()[0]) << "ull)";
+      return expr;
+    }
+    e << "pyc::cpp::Wire<" << w << ">({";
+    for (unsigned i = 0; i < words; i++) {
+      if (i)
+        e << ", ";
+      std::uint64_t word = v.getRawData()[i];
+      e << "0x" << llvm::utohexstr(word) << "ull";
+    }
+    e << "})";
+    return expr;
+  }
+  return {};
+}
+
 static LogicalResult emitCombAssign(Operation &op, llvm::raw_ostream &os, NameTable &nt,
                                     CppEmitterPlacementState *ps = nullptr,
                                     const llvm::DenseMap<int64_t, llvm::SmallVector<pyc::DelayLineOp>> *delayLoopLines = nullptr,
@@ -609,58 +665,20 @@ static LogicalResult emitCombAssign(Operation &op, llvm::raw_ostream &os, NameTa
       (void)ps->emitLocalDeclIfNeeded(v, v.getType(), nt.get(v), os);
   }
   if (auto c = dyn_cast<arith::ConstantOp>(op)) {
-    auto value = dyn_cast<IntegerAttr>(c.getValue());
-    unsigned w = bitWidth(c.getType());
-    if (!value || w == 0)
+    std::string init = constantInitExpr(op);
+    if (init.empty())
       return c.emitError(
           "C++ emitter only supports integer arith.constant values");
-    const llvm::APInt &bits = value.getValue();
-    unsigned words = (w + 63u) / 64u;
     assignExpr(c.getResult(), c.getType(), os, nt,
-               [&](llvm::raw_ostream &e) {
-                 if (words == 1) {
-                   e << "pyc::cpp::Wire<" << w << ">(0x"
-                     << llvm::utohexstr(bits.extractBitsAsZExtValue(w, 0u))
-                     << "ull)";
-                   return;
-                 }
-                 e << "pyc::cpp::Wire<" << w << ">({";
-                 for (unsigned i = 0; i < words; ++i) {
-                   if (i)
-                     e << ", ";
-                   e << "0x"
-                     << llvm::utohexstr(bits.extractBitsAsZExtValue(
-                            std::min(64u, w - i * 64u), i * 64u))
-                     << "ull";
-                 }
-                 e << "})";
-               },
-               ps);
+               [&](llvm::raw_ostream &e) { e << init; }, ps);
     return success();
   }
   if (auto c = dyn_cast<pyc::ConstantOp>(op)) {
-    unsigned w = bitWidth(c.getType());
-    if (w == 0)
+    std::string init = constantInitExpr(op);
+    if (init.empty())
       return c.emitError("invalid constant width");
-    auto v = c.getValueAttr().getValue();
-    unsigned words = (w + 63u) / 64u;
     assignExpr(c.getResult(), c.getType(), os, nt,
-               [&](llvm::raw_ostream &e) {
-                 if (words == 1) {
-                   e << "pyc::cpp::Wire<" << w << ">(0x"
-                     << llvm::utohexstr(v.getRawData()[0]) << "ull)";
-                   return;
-                 }
-                 e << "pyc::cpp::Wire<" << w << ">({";
-                 for (unsigned i = 0; i < words; i++) {
-                   if (i)
-                     e << ", ";
-                   std::uint64_t word = v.getRawData()[i];
-                   e << "0x" << llvm::utohexstr(word) << "ull";
-                 }
-                 e << "})";
-               },
-               ps);
+               [&](llvm::raw_ostream &e) { e << init; }, ps);
     return success();
   }
   if (auto a = dyn_cast<pyc::AliasOp>(op)) {
@@ -1712,6 +1730,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   struct Decl {
     std::string name;
     Type ty;
+    std::string init;  // non-empty only for top-level constants
   };
   std::vector<Decl> decls;
   decls.reserve(256);
@@ -1719,12 +1738,25 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     for (Value r : op->getResults()) {
       if (getValueCppStorage(r) != CppStorageKind::Struct)
         continue;
-      decls.push_back(Decl{nt.get(r), r.getType()});
+      std::string init;
+      // A top-level constant never changes, so it is initialised here, once,
+      // at construction, and nothing in eval() assigns it. Readers that take
+      // its address before the first eval() (reg loops) see the value rather
+      // than a zero-initialised Wire.
+      if (isa<pyc::ConstantOp, arith::ConstantOp>(op))
+        init = constantInitExpr(*op);
+      decls.push_back(Decl{nt.get(r), r.getType(), std::move(init)});
     }
   });
   std::sort(decls.begin(), decls.end(), [](const Decl &a, const Decl &b) { return a.name < b.name; });
-  for (const Decl &d : decls)
-    os << "  " << cppType(d.ty) << " " << d.name << "{};\n";
+  for (const Decl &d : decls) {
+    os << "  " << cppType(d.ty) << " " << d.name;
+    if (d.init.empty())
+      os << "{}";
+    else
+      os << " = " << d.init;
+    os << ";\n";
+  }
   os << "\n";
 
   // Sequential primitive instances.
@@ -3763,6 +3795,10 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   };
 
   llvm::SmallVector<Operation *> fullOrdered;
+  // Polled combs that are evaluated once per eval(), at its entry, instead
+  // of on every dispatch: eval_comb_pass() and every SCC part that lists
+  // them skip these. Only filled in the partial-schedule branch below.
+  llvm::DenseSet<Operation *> oncePerEval;
   bool hasFullTopo = topoOrder(/*includePrims=*/true, fullOrdered);
 
   // eval_comb_pass(): evaluate all combinational ops/assigns.
@@ -3780,51 +3816,46 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   os << "  inline void eval_comb_pass() {\n";
   llvm::SmallVector<Operation *> ordered;
   const bool blockOrder = !topoOrder(/*includePrims=*/false, ordered);
-  // Polled combs that are emitted once before the fixpoint loop (see
-  // below); empty unless the loop is emitted.
-  llvm::DenseSet<Operation *> onceBeforeLoop;
-  if (blockOrder) {
-    for (Operation &op : top) {
-      if (isa<func::ReturnOp>(op) || isa<pyc::WireOp>(op))
-        continue;
+  for (Operation &op : top) {
+    if (isa<func::ReturnOp>(op) || isa<pyc::WireOp>(op))
+      continue;
+    if (blockOrder)
       ordered.push_back(&op);
-    }
-    // Constants and delay taps keep their value for the whole call, so they
-    // are assigned once ahead of the passes.
+    // Invariant across every dispatch of one eval(): a polled comb whose
+    // inputs are all module ports or constants. Ports are set by the caller
+    // before eval and nothing inside a dispatch can change them, so a later
+    // dispatch would only re-compare identical values. Its result publishes
+    // still mark their fanout, which the first dispatch consumes.
+    //
+    // Invariant only if *every* input is a module port or a constant: a wire
+    // input is not invariant even when its driver is dirty-driven -- the
+    // driver may be a comb that runs later inside the same dispatch, and
+    // hoisting the reader would then leave it stale (comb_false_cycle.mlir).
+    auto comb = dyn_cast<pyc::CombOp>(op);
+    if (!comb || !hasDirtyPolledBoundaryInput(comb))
+      continue;
+    if (llvm::all_of(comb.getInputs(), [](Value input) {
+          if (isa<BlockArgument>(input))
+            return true;
+          Operation *def = input.getDefiningOp();
+          return def && isa<pyc::ConstantOp, arith::ConstantOp>(def);
+        }))
+      oncePerEval.insert(comb.getOperation());
+  }
+  if (blockOrder) {
+    // Delay taps keep their value for the whole call, so they are read once
+    // ahead of the passes. (Constants are default member initialisers.)
     for (Operation *op : ordered)
-      if (isa<arith::ConstantOp, pyc::ConstantOp, pyc::DelayTapOp>(*op))
+      if (isa<pyc::DelayTapOp>(*op))
         if (failed(emitCombAssign(*op, os, nt, /*ps=*/nullptr, &delayLoopLines)))
           return failure();
     // Block order may wake a comb that already ran, so one pass can leave the
-    // design stale; repeat until every wake has been consumed.
-    //
-    // A polled comb whose inputs are all module ports is loop invariant and
-    // runs once before the loop instead of on every iteration: ports are set
-    // by the caller before eval and nothing inside the loop can mark it, so
-    // later iterations would only re-compare identical values.  Its result
-    // publishes still mark their fanout, which the first iteration consumes.
-    for (Operation *op : ordered) {
-      if (auto comb = dyn_cast<pyc::CombOp>(*op)) {
-        // Loop-invariant only if *every* input is a module port or a constant:
-        // those cannot change between passes of one eval_comb_pass().  A wire
-        // input is not invariant even when its driver is dirty-driven -- the
-        // driver may be a comb that runs later inside the loop, and hoisting
-        // the reader would then leave it stale (comb_false_cycle.mlir).
-        if (hasDirtyPolledBoundaryInput(comb) &&
-            llvm::all_of(comb.getInputs(), [](Value input) {
-              if (isa<BlockArgument>(input))
-                return true;
-              Operation *def = input.getDefiningOp();
-              return def && isa<pyc::ConstantOp, arith::ConstantOp>(def);
-            }))
-          onceBeforeLoop.insert(comb.getOperation());
-        continue;
-      }
-    }
-    if (!onceBeforeLoop.empty())
-      os << "    // Loop-invariant work: port-only partitions.\n";
+    // design stale; repeat until every wake has been consumed. The loop is
+    // inside this function, so "before the loop" is "once per eval()".
+    if (!oncePerEval.empty())
+      os << "    // Eval-invariant work: port-only partitions.\n";
     for (Operation *op : ordered)
-      if (onceBeforeLoop.contains(op))
+      if (oncePerEval.contains(op))
         emitGuardedCombCall(cast<pyc::CombOp>(op), combIndex.lookup(op),
                             "    ", os, nt, opts.combStats);
     os << "    for (unsigned _pyc_iter = 0; ; ++_pyc_iter) {\n";
@@ -3840,7 +3871,9 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   for (Operation *op : ordered) {
     int64_t word = -1;
     if (auto comb = dyn_cast<pyc::CombOp>(*op))
-      if (!hasDirtyPolledBoundaryInput(comb))
+      // A comb hoisted to eval() entry (oncePerEval) is not dispatched
+      // here at all; word -1 also keeps it from joining or bridging a run.
+      if (!hasDirtyPolledBoundaryInput(comb) && !oncePerEval.contains(op))
         word = combIndex.lookup(comb.getOperation()) / 64;
     combGuardWordOf.push_back(word);
   }
@@ -3863,8 +3896,9 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     }
     if (auto comb = dyn_cast<pyc::CombOp>(*op)) {
       unsigned index = combIndex.lookup(comb.getOperation());
-      if (onceBeforeLoop.contains(comb.getOperation())) {
-        // Already polled before the loop; its inputs cannot change here.
+      if (oncePerEval.contains(comb.getOperation())) {
+        // Already polled at eval() entry; its inputs cannot change here, and
+        // it was left out of every dispatch run (see combGuardWordOf).
         ++opIdx;
         continue;
       }
@@ -3953,9 +3987,15 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
             pyc::AshrOp,
             arith::SelectOp>(*op)) {
       // Plain wire computation must run every pass: it feeds outputs, polled
-      // combs, and downstream combs regardless of dirty state, so it must
-      // never sit inside a wordClean guard group.
-      if (blockOrder && isa<arith::ConstantOp, pyc::ConstantOp, pyc::DelayTapOp>(*op)) {
+      // combs, and downstream combs regardless of dirty state. It is never
+      // part of a dispatch run, so it is already outside every guard.
+      if (isa<arith::ConstantOp, pyc::ConstantOp>(*op)) {
+        // A default member initialiser: never assigned in eval code.
+        ++opIdx;
+        continue;
+      }
+      if (blockOrder && isa<pyc::DelayTapOp>(*op)) {
+        // Read once before the fixpoint loop (see above).
         ++opIdx;
         continue;
       }
@@ -4601,6 +4641,11 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     }
     if (auto comb = dyn_cast<pyc::CombOp>(*op)) {
       unsigned index = combIndex.lookup(comb.getOperation());
+      if (oncePerEval.contains(comb.getOperation())) {
+        // Polled once at eval() entry; its inputs (ports, constants) cannot
+        // change between dispatches of the same eval().
+        return success();
+      }
       if (!hasDirtyPolledBoundaryInput(comb)) {
         if (runs) {
           auto runIt = runs->find(op);
@@ -4651,6 +4696,9 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
             pyc::LshrOp,
             pyc::AshrOp,
             arith::SelectOp>(*op)) {
+      if (isa<arith::ConstantOp, pyc::ConstantOp>(*op))
+        // A default member initialiser: never assigned in eval code.
+        return success();
       if (failed(emitCombAssign(*op, os, nt, /*ps=*/nullptr, &delayLoopLines)))
         return failure();
       return success();
@@ -5137,6 +5185,16 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
           return failure();
     }
   } else {
+    // Partial schedule. Port-only polled combs cannot change between the
+    // dispatches of one eval(), so they run once here, before the first
+    // pass (which skips them, as does every SCC part).
+    if (!oncePerEval.empty()) {
+      os << "    // Eval-invariant work: port-only partitions.\n";
+      for (Operation &op : top)
+        if (oncePerEval.contains(&op))
+          emitGuardedCombCall(cast<pyc::CombOp>(&op), combIndex.lookup(&op),
+                              "    ", os, nt, opts.combStats);
+    }
     os << "    eval_comb_pass();\n";
     unsigned numPrims = static_cast<unsigned>(instInfos.size() + fifos.size() + asyncFifos.size() + asyncMemNMs.size());
     if (hasSccWorklistPlan && numPrims > 0) {

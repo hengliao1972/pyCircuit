@@ -379,14 +379,24 @@ test "$(grep -c 'switch (__builtin_ctzll(_pyc_bits))' "${word_cpp}")" -eq 3
 test "$(grep -c '& _pyc_rest' "${word_cpp}")" -eq 6
 test "$(grep -c 'if (_pyc_comb_dirty.test(3u))' "${word_cpp}")" -eq 2
 test "$(grep -c 'if (_pyc_comb_dirty.test(' "${word_cpp}")" -eq 83
-# eval_comb_pass() assigns the three constants once ahead of the passes, the
-# run members and the singleton take their dirty bit in the dispatcher, and
-# only the polled combs a1, x0, y0 poll their inputs in the guarded call (the
-# child's out comb polls its ports the same way).
+# eval_comb_pass() hoists the port-only partitions x0/y0 ahead of the fixpoint
+# loop (oncePerEval: their inputs are module ports, so no dispatch can change
+# them); the run members and the singleton take their dirty bit in the
+# dispatcher, and only the polled combs a1, x0, y0 take it at entry to poll
+# their inputs. The three constants are default member initialisers (see the
+# struct declaration), so nothing in the pass assigns them.
+# The child's out comb is an identity comb (it only yields its ports): its
+# result publishes are the change detector, so it takes the dirty bit without
+# polling.
 word_pass="$(sed -n '/^  inline void eval_comb_pass() {$/,/^  }$/p' "${word_cpp}")"
-test "$(printf '%s\n' "${word_pass}" | sed -n '2,4p' | grep -c 'pyc_constant_[0-9]* = pyc::cpp::Wire<')" -eq 3
+printf '%s\n' "${word_pass}" | sed -n '2p' | grep -q '^    // Eval-invariant work: port-only partitions\.$'
+test "$(printf '%s\n' "${word_pass}" | sed -n '3,4p' | grep -c '^    eval_comb_[0-9]*();$')" -eq 2
 printf '%s\n' "${word_pass}" | sed -n '5p' | grep -q '^    for (unsigned _pyc_iter = 0; ; ++_pyc_iter) {$'
-test "$(printf '%s\n' "${word_pass}" | grep -c 'pyc_constant_')" -eq 3
+test "$(printf '%s\n' "${word_pass}" | grep -c 'pyc_constant_')" -eq 0
+# Constants: one default member initialiser each, no bare `{}` declaration.
+# Four in the file: three in the top module and one in the child.
+test "$(grep -c '^  pyc::cpp::Wire<[0-9]*> pyc_constant_[0-9]* = pyc::cpp::Wire<[0-9]*>({' "${word_cpp}")" -eq 4
+test "$(grep -c '^  pyc::cpp::Wire<[0-9]*> pyc_constant_[0-9]*{};' "${word_cpp}")" -eq 0
 test "$(printf '%s\n' "${word_pass}" | grep -c '_pyc_comb_dirty.take([0-9]*u); eval_comb_')" -eq 80
 test "$(printf '%s\n' "${word_pass}" | grep -c '^      _pyc_comb_dirty.take([0-9]*u);$')" -eq 1
 test "$(printf '%s\n' "${word_pass}" | grep -c 'const std::uint64_t _pyc_comb_guard = ')" -eq 3
