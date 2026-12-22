@@ -3,6 +3,7 @@
 // can change with no comb activity at all -- first edge, reset, and an en 0->1
 // transition. These cases pin that contract.
 #include <cstdint>
+#include <algorithm>
 #include <random>
 #include <cstdio>
 #include <initializer_list>
@@ -242,6 +243,143 @@ int main() {
       for (unsigned w = 0; w < 64; ++w)
         check(comb.words[w] == expected.words[w],
               "one-lane fused visit marks exactly a change of q");
+    }
+  }
+
+  // (7) multi-lane fused_commit(): under the same arming contract as (6), with
+  //     mixed lane widths, always-marked lanes and bound lanes, the walk
+  //     matches a per-lane reference for the values, the fanout marks and the
+  //     visit bit.
+  for (unsigned variant = 0; variant < 8; ++variant) {
+    const bool fanout = (variant & 1u) != 0;
+    const bool always = (variant & 2u) != 0;
+    const bool probe = (variant & 4u) != 0;
+    struct Comb {
+      std::uint64_t words[8] = {};
+      void markWordUnchecked(unsigned w, std::uint64_t m) { words[w] |= m; }
+    } comb;
+    constexpr unsigned kMulti = 150, kMaxWords = 3;
+    const unsigned markWords = (kMulti + 63) / 64;
+    const std::uint64_t valid = (std::uint64_t{1} << (kMulti % 64)) - 1;
+    std::mt19937_64 rng(0x5EEDBEEFu + variant);
+    Wire<1> rst{0}, en{1};
+    std::vector<RegLoop::Lane> lanes(kMulti);
+    std::vector<std::uint64_t> q(kMulti * kMaxWords, 0),
+        d(kMulti * kMaxWords, 7), init(kMulti * kMaxWords, 9),
+        qRef(kMulti * kMaxWords, 0), dAtVisit(kMulti * kMaxWords, 7);
+    std::vector<unsigned> width(kMulti), offset(kMulti + 1, 0);
+    std::vector<char> alwaysLane(kMulti, 0);
+    std::vector<std::pair<unsigned, std::uint64_t>> entries, alwaysEntries;
+    std::array<unsigned, kMulti + 1> offsets{};
+    for (unsigned i = 0; i < kMulti; ++i) {
+      width[i] = (i % 11 == 0) ? 3u : (i % 5 == 0) ? 2u : 1u;
+      offset[i + 1] = offset[i] + width[i];
+      lanes[i] = RegLoop::Lane{&q[offset[i]], &d[offset[i]], &rst, &en,
+                               &init[offset[i]], width[i]};
+      offsets[i] = static_cast<unsigned>(entries.size());
+      for (unsigned k = 0, n = (i % 4 == 0) ? 0u : (i % 3) + 1u; k < n; ++k)
+        entries.push_back({(i * 7u + k) % 8u,
+                           std::uint64_t{1} << ((i + 5u * k) % 64u)});
+      alwaysLane[i] = (i % 13 == 5);
+      if (alwaysLane[i])
+        alwaysEntries.push_back({i >> 6, std::uint64_t{1} << (i & 63u)});
+    }
+    offsets[kMulti] = static_cast<unsigned>(entries.size());
+    RegLoop loop;
+    for (const RegLoop::Lane &lane : lanes)
+      loop.add_lanes({lane});
+    std::vector<std::uint64_t> marks(markWords, 0);
+    std::uint64_t pending = 0;
+    if (fanout)
+      loop.set_fused_commit(marks.data(), alwaysEntries.data(),
+                            always ? static_cast<unsigned>(alwaysEntries.size())
+                                   : 0u,
+                            offsets.data(), entries.data(), markWords, valid,
+                            &pending, 1ull);
+    else
+      loop.set_fused_commit(marks.data(), nullptr, 0u, nullptr, nullptr,
+                            markWords, 0x0ull, &pending, 1ull);
+    bool *flags[3] = {};
+    if (probe)
+      for (unsigned k = 0; k < 3; ++k)
+        flags[k] = loop.lane_pending(k * 61u);
+    bool prev = false, visited = false, stale = true, rstSeen = false,
+         enSeen = true;
+    for (unsigned c = 0; c < 6000; ++c) {
+      const bool now = (c % 5) != 2;
+      rst = Wire<1>{(c % 23) == 5 ? 1u : 0u};
+      en = Wire<1>{(c % 7) == 3 ? 0u : 1u};
+      // Publish points: a lane whose next value moved since the last visit
+      // is marked and arms the visit bit; a spurious mark is legal too.
+      bool armed = false;
+      for (unsigned i = 0; i < kMulti; ++i) {
+        if (rng() % 3 == 0)
+          for (unsigned w = 0; w < width[i]; ++w)
+            d[offset[i] + w] = rng();
+        bool moved = false;
+        for (unsigned w = 0; w < width[i]; ++w)
+          moved |= d[offset[i] + w] != dAtVisit[offset[i] + w];
+        if (moved && fanout && !alwaysLane[i]) {
+          marks[i >> 6] |= std::uint64_t{1} << (i & 63u);
+          armed = true;
+        }
+      }
+      if (fanout && rng() % 7 == 0) {
+        const unsigned j = static_cast<unsigned>(rng() % kMulti);
+        if (!alwaysLane[j])
+          marks[j >> 6] |= std::uint64_t{1} << (j & 63u);
+      }
+      if (armed)
+        pending = 1ull;
+      comb = Comb{};
+      const bool rise = now && !prev;
+      prev = now;
+      if (!rise)
+        continue;
+      const bool go = rst.toBool() | en.toBool();
+      if (visited && !(always || rst.toBool() || rstSeen ||
+                       (en.toBool() != enSeen) || (pending & 1ull)))
+        continue;
+      rstSeen = rst.toBool();
+      enSeen = en.toBool();
+      Comb expected;
+      if (go) {
+        for (unsigned i = 0; i < kMulti; ++i) {
+          const bool selected = !fanout || stale || rst.toBool() ||
+                                (always && alwaysLane[i]) ||
+                                ((marks[i >> 6] >> (i & 63u)) & 1u);
+          if (!selected)
+            continue;
+          bool changed = false;
+          for (unsigned w = 0; w < width[i]; ++w) {
+            const std::uint64_t v =
+                rst.toBool() ? init[offset[i] + w] : d[offset[i] + w];
+            changed |= qRef[offset[i] + w] != v;
+            qRef[offset[i] + w] = v;
+          }
+          if (changed && fanout)
+            for (unsigned k = offsets[i]; k != offsets[i + 1]; ++k)
+              expected.markWordUnchecked(entries[k].first, entries[k].second);
+        }
+      }
+      const bool fullAfter = !go || rst.toBool();
+      dAtVisit = d;
+      pending = 0ull;
+      loop.fused_commit(comb);
+      stale = fullAfter;
+      visited = true;
+      check(q == qRef, "multi-lane fused loop tracks the per-lane reference");
+      for (unsigned w = 0; w < 8; ++w)
+        check(comb.words[w] == expected.words[w],
+              "multi-lane fused visit marks exactly the lanes whose q changed");
+      check(std::all_of(marks.begin(), marks.end(),
+                        [](std::uint64_t m) { return m == 0; }),
+            "multi-lane visit consumes the lane marks");
+      check(pending == ((probe && fanout) ? 1ull : 0ull),
+            "multi-lane visit leaves the visit bit as the contract says");
+      if (probe)
+        for (const bool *flag : flags)
+          check(*flag == go, "multi-lane visit keeps the bound flags current");
     }
   }
 
