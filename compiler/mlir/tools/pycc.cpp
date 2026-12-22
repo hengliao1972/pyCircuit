@@ -274,6 +274,17 @@ static llvm::cl::opt<std::string> emitStructuralMode(
     llvm::cl::desc("Structural emission policy for comb fusion: auto|on|off"),
     llvm::cl::init("auto"));
 
+static llvm::cl::opt<std::string> fuseCombPartitionMode(
+    "fuse-comb-partition",
+    llvm::cl::desc("Comb run partitioning mode in pyc-fuse-comb: signature|gsim"),
+    llvm::cl::init(std::string(pyc::fuseCombPartitionName(
+        pyc::FuseCombOptions{}.partition))));
+
+static llvm::cl::opt<unsigned> fuseCombMaxSupernodeSize(
+    "fuse-comb-max-size",
+    llvm::cl::desc("Maximum ops per supernode for gsim comb partitioning"),
+    llvm::cl::init(pyc::FuseCombGsimOptions{}.maxSupernodeSize));
+
 static llvm::cl::opt<bool> clFlatten(
     "flatten",
     llvm::cl::desc("Flatten all module hierarchy: inline all pyc.instance ops into a single module"),
@@ -2444,7 +2455,17 @@ int main(int argc, char **argv) {
     pm.addNestedPass<func::FuncOp>(pyc::createSelectFoldPass());
     pm.addNestedPass<func::FuncOp>(pyc::createEliminateDeadStatePass());
     pm.addPass(std::make_unique<CanonicalizeWorklistPass>());
-    pm.addNestedPass<func::FuncOp>(pyc::createFuseCombPass());
+    std::optional<pyc::FuseCombPartition> fuseCombPartition =
+        pyc::parseFuseCombPartition(fuseCombPartitionMode);
+    if (!fuseCombPartition) {
+      llvm::errs() << "error: invalid pyc-fuse-comb partition-mode '"
+                   << fuseCombPartitionMode << "'\n";
+      return 1;
+    }
+    pyc::FuseCombOptions fuseCombOptions;
+    fuseCombOptions.partition = *fuseCombPartition;
+    fuseCombOptions.gsim.maxSupernodeSize = fuseCombMaxSupernodeSize;
+    pm.addNestedPass<func::FuncOp>(pyc::createFuseCombPass(fuseCombOptions));
   }
   pm.addPass(std::make_unique<CanonicalizeWorklistPass>());
   pm.addPass(createCSEPass());

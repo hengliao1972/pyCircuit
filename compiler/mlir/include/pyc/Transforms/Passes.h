@@ -1,17 +1,35 @@
 #pragma once
 
 #include <memory>
+#include <optional>
 #include <string>
 
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Pass/Pass.h"
+
+#include "llvm/ADT/StringRef.h"
 
 namespace pyc {
 
 std::unique_ptr<::mlir::Pass> createCombCanonicalizePass();
 std::unique_ptr<::mlir::Pass> createSelectFoldPass();
 std::unique_ptr<::mlir::Pass> createInlineFunctionsPass();
-std::unique_ptr<::mlir::Pass> createFuseCombPass();
+enum class FuseCombPartition { Signature, Gsim };
+
+struct FuseCombGsimOptions {
+  unsigned maxSupernodeSize = 32;
+};
+
+struct FuseCombOptions {
+  FuseCombPartition partition = FuseCombPartition::Signature;
+  FuseCombGsimOptions gsim;
+};
+
+llvm::StringRef fuseCombPartitionName(FuseCombPartition partition);
+std::optional<FuseCombPartition> parseFuseCombPartition(llvm::StringRef name);
+
+std::unique_ptr<::mlir::Pass>
+createFuseCombPass(FuseCombOptions options = {});
 std::unique_ptr<::mlir::Pass> createEliminateWiresPass();
 std::unique_ptr<::mlir::Pass> createCombineDelayChainsPass();
 std::unique_ptr<::mlir::Pass> createRetimePipelinesPass();
