@@ -82,10 +82,13 @@ public:
   }
 
   bool empty() const noexcept {
-    for (std::uint64_t word : words_)
-      if (word != 0)
-        return false;
-    return true;
+    // Fast path for word 0; the remaining words reduce to one OR condition.
+    if (words_[0] != 0)
+      return false;
+    std::uint64_t any = 0;
+    for (std::size_t w = 1; w < kWords; ++w)
+      any |= words_[w];
+    return any == 0;
   }
 
   // Bulk wake: OR a precomputed (word, mask) pair in one store. Generated

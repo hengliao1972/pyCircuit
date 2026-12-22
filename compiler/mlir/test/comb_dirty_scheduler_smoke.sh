@@ -96,7 +96,12 @@ grep -q 'DirtyBitset<' "${dirty_cpp}"
 # fixture's comb_1 fans out to combs {1, 2} = word 0, mask 0x6.
 grep -q 'markWordUnchecked(0u, (pyc_comb_1 != pyc_and_6) ? 0x6ull : 0ull);' "${dirty_cpp}"
 test "$(grep -c '_pyc_comb_dirty.markWordUnchecked' "${dirty_cpp}")" -eq 3
-grep -q '_pyc_comb_inputs_changed |= (' "${dirty_cpp}"
+grep -q 'const std::uint64_t _pyc_comb_guard = (_pyc_comb_dirty.word(' "${dirty_cpp}"
+grep -q '_pyc_comb_guard != 0' "${dirty_cpp}"
+if grep -q '_pyc_comb_inputs_changed' "${dirty_cpp}"; then
+  echo "fail: boundary poll kept the per-input guard form" >&2
+  exit 1
+fi
 
 python3 -m pycircuit.cli emit "${STATE_PY}" -o "${OUT}/comb_dirty_state.pyc"
 state_dir="${OUT}/state"
@@ -273,6 +278,11 @@ test "$(grep -c 'if (_pyc_rise_edge | _pyc_fall_edge) {' "${primitive_cpp}")" -e
 test "$(grep -c 'if (_pyc_rise_edge | !' "${primitive_cpp}")" -eq 1
 test "$(grep -c '} else if (_pyc_fall_edge) {' "${primitive_cpp}")" -eq 1
 test "$(grep -c 'if (_pyc_rise_edge | _pyc_fall_edge | !' "${primitive_cpp}")" -eq 1
+grep -q 'const std::uint64_t _pyc_tick_dirty_' "${primitive_cpp}"
+if grep -q '_pyc_tick_dirty_[A-Za-z0-9_]* |=' "${primitive_cpp}"; then
+  echo "fail: tick poll kept the per-input guard form" >&2
+  exit 1
+fi
 if grep -q '_tick_input_[0-9]* != pyc_constant_' "${primitive_cpp}"; then
   echo "fail: constant tick input still polled" >&2
   exit 1
@@ -423,7 +433,7 @@ test "$(grep -c 'if (_pyc_comb_dirty.test(3u))' "${word_cpp}")" -eq 2
 test "$(grep -c 'if (_pyc_comb_dirty.test(' "${word_cpp}")" -eq 83
 # eval_comb_pass() assigns the three constants once ahead of the passes, the
 # run members and the singleton take their dirty bit in the dispatcher, and
-# only the polled combs a1, x0, y0 take it at entry to poll their inputs (the
+# only the polled combs a1, x0, y0 poll their inputs in the guarded call (the
 # child's out comb polls its ports the same way).
 word_pass="$(sed -n '/^  inline void eval_comb_pass() {$/,/^  }$/p' "${word_cpp}")"
 test "$(printf '%s\n' "${word_pass}" | sed -n '2,4p' | grep -c 'pyc_constant_[0-9]* = pyc::cpp::Wire<')" -eq 3
@@ -431,8 +441,22 @@ printf '%s\n' "${word_pass}" | sed -n '5p' | grep -q '^    for (unsigned _pyc_it
 test "$(printf '%s\n' "${word_pass}" | grep -c 'pyc_constant_')" -eq 3
 test "$(printf '%s\n' "${word_pass}" | grep -c '_pyc_comb_dirty.take([0-9]*u); eval_comb_')" -eq 80
 test "$(printf '%s\n' "${word_pass}" | grep -c '^      _pyc_comb_dirty.take([0-9]*u);$')" -eq 1
-test "$(printf '%s\n' "${word_pass}" | grep -c '^    eval_comb_[0-9]*();$')" -eq 3
-test "$(grep -c 'bool _pyc_comb_inputs_changed = _pyc_comb_dirty.take(' "${word_cpp}")" -eq 4
+test "$(printf '%s\n' "${word_pass}" | grep -c 'const std::uint64_t _pyc_comb_guard = ')" -eq 3
+test "$(printf '%s\n' "${word_pass}" | grep -c '^        eval_comb_[0-9]*();$')" -eq 3
+# Each polled comb guards every call site (pass and SCC path), and the child's
+# out comb polls its ports in eval().
+test "$(grep -c 'const std::uint64_t _pyc_comb_guard = ' "${word_cpp}")" -eq 7
+if grep -q '_pyc_comb_inputs_changed' "${word_cpp}"; then
+  echo "fail: word dispatch fixture kept the old comb guard form" >&2
+  exit 1
+fi
+# a1 consumes a forwarding wire from b1: the driver fanout wakes a1, so the
+# wire is not polled and the guard compares only the port a.
+if grep -q '_pyc_comb_1_input_1' "${word_cpp}"; then
+  echo "fail: forwarding-wire comb input still polled" >&2
+  exit 1
+fi
+grep -q '(_pyc_comb_1_input_0 != a)' "${word_cpp}"
 if grep -q '_pyc_comb_should_eval' "${word_cpp}"; then
   echo "fail: a dispatched comb still takes its own dirty bit at entry" >&2
   exit 1

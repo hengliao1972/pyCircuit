@@ -76,7 +76,10 @@ See [cpp_device_pch.md](cpp_device_pch.md).
 
 ### Branchless change polls
 
-Tick-input polls, comb boundary-input polls, instance output publishes and
+Comb boundary-input polls and tick-input polls emit one OR-reduction condition
+over the dirty bit and every snapshot; only a change updates the snapshots and
+enters the body. Forwarding wires/aliases are dirty-driven because the driver's
+schedule fanout already wakes their consumers. Instance output publishes and
 output-port connects emit `flag |= (cache != value); cache = value;` instead of
 `if (cache != value) { cache = value; flag = true; }` when the assigned target
 is a plain emitted name; other lvalues keep the guarded form. Large models

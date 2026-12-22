@@ -91,7 +91,10 @@ python3 -m pycircuit.cli emit "${FIFO_PY}" -o "${OUT}/fifo/fifo_loopback.pyc"
 "${CXX}" -std=c++17 -O0 -I"${OUT}/fifo" -I"${INC}" "${OUT}/fifo/driver.cpp" \
   -o "${OUT}/run_fifo"
 "${OUT}/run_fifo" > "${OUT}/fifo.out"
-require '_pyc_tick_dirty_pyc_fifo_1_inst |=' "${OUT}/fifo/fifo_loopback.cpp" \
+require 'const std::uint64_t _pyc_tick_dirty_pyc_fifo_1_inst =' "${OUT}/fifo/fifo_loopback.cpp" \
   "stateful tick poll was not rewritten"
+if grep -q '_pyc_tick_dirty_pyc_fifo_1_inst |=' "${OUT}/fifo/fifo_loopback.cpp"; then
+  fail "stateful tick poll kept the per-input form"
+fi
 
 echo "ok branchless poll: fanout + fifo tick"
