@@ -92,7 +92,27 @@ struct FlattenInstancesPass : public PassWrapper<FlattenInstancesPass, Operation
       }
     }
 
-    // Mark inlined callees as private so SymbolDCE can remove them.
+    // Flatten mode has a single top; after inlining every instance only that
+    // top can be externally visible. Mark all other definitions private so
+    // SymbolDCE removes both inlined templates and orphan public module roots.
+    if (auto topAttr = mod->getAttrOfType<FlatSymbolRefAttr>("pyc.top")) {
+      StringRef topName = topAttr.getValue();
+      for (func::FuncOp f : mod.getOps<func::FuncOp>()) {
+        if (f.isDeclaration())
+          continue;
+        if (f.getSymName() == topName) {
+          // `pyc.top` is a module attribute that SymbolDCE does not treat as a
+          // symbol use, so keep the top explicitly public.
+          f.setVisibility(SymbolTable::Visibility::Public);
+          continue;
+        }
+        f.setVisibility(SymbolTable::Visibility::Private);
+      }
+      return;
+    }
+
+    // Without pyc.top, keep the conservative behavior: only inlined callees
+    // that no longer have any instance users may be removed.
     for (func::FuncOp callee : inlinedCallees) {
       bool stillUsed = false;
       for (func::FuncOp f : mod.getOps<func::FuncOp>()) {
