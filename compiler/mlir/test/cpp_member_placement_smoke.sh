@@ -219,7 +219,7 @@ import sys
 
 body = re.search(r"eval_comb_0\(\) \{\n(.*?)\n  \}", open(sys.argv[1]).read(), re.S).group(1)
 decls = [m.start() for m in re.finditer(r"pyc::cpp::Wire<1> \w+ = ", body)]
-pubs = [m.start() for m in re.finditer(r"_pyc_ch = ", body)]
+pubs = [m.start() for m in re.finditer(r"pyc_comb_\d+ = ", body)]
 if not (len(decls) == 3 and len(pubs) == 2 and decls[0] < pubs[0] < decls[1] < decls[2] < pubs[1]):
     raise SystemExit("fail: comb ops are not emitted per result cone with in-place publish")
 print("ok: comb results are published right after their cones")

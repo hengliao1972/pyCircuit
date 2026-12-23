@@ -1868,7 +1868,6 @@ static std::optional<SplitModuleResult> splitEmittedModule(llvm::StringRef emitt
         if (!converted)
           return std::nullopt;
         out.headerBody.append(converted->declaration);
-        out.headerBody.push_back('\n');
         out.methods.push_back(std::move(*converted));
       }
       pendingTemplate = false;
