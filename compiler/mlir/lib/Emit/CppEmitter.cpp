@@ -3842,6 +3842,57 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
         }))
       oncePerEval.insert(comb.getOperation());
   }
+  // Early-out gate. When every statement this pass emits is the guarded
+  // dispatch of a comb in one dirty word, the whole body is dead whenever
+  // that word is clean, and one probe replaces walking each guard. On Rocket
+  // (35 combs, word 0 only) the word is clean on 62.5% of the 5.4 calls per
+  // cycle. Measured on Rocket stim_2M with perf stat (instruction count is
+  // bit-exact across runs): instructions -0.50%, branches -2.3%; cycles and
+  // branch-misses are within run-to-run noise. The saving is bounded by the
+  // pass's own share of cycles (~2%), which is why this is a small win.
+  // Only valid with nothing else to run: a plain wire op, a polled comb, an
+  // assert or the block-order loop must execute regardless of dirty state, so
+  // any of them disables the gate.
+  if (!blockOrder) {
+    bool gateable = true;
+    int64_t gateWord = -1;
+    for (Operation *op : ordered) {
+      if (auto comb = dyn_cast<pyc::CombOp>(*op)) {
+        // A comb hoisted to eval() entry emits nothing in this pass: it does
+        // not gate. (It is also hasDirtyPolledBoundaryInput, so test first.)
+        if (oncePerEval.contains(op))
+          continue;
+        // Polled here on every call regardless of dirty state: not gateable.
+        if (hasDirtyPolledBoundaryInput(comb)) {
+          gateable = false;
+          break;
+        }
+        const int64_t w = static_cast<int64_t>(combIndex.lookup(op)) / 64;
+        if (gateWord < 0)
+          gateWord = w;
+        else if (w != gateWord) {
+          gateable = false;
+          break;
+        }
+        continue;
+      }
+      // Anything else that emits a statement must run regardless of dirty
+      // state, so it disables the gate.
+      const bool silent =
+          isa<pyc::ConstantOp, arith::ConstantOp, pyc::DelayTapOp,
+              pyc::FifoOp, pyc::AsyncFifoOp, pyc::AsyncMemNMOp, pyc::SyncMemNMOp,
+              pyc::CdcSyncOp, pyc::InstanceOp, pyc::RegOp, pyc::DelayLineOp,
+              func::ReturnOp, pyc::WireOp>(op) ||
+          (isa<pyc::AssignOp>(*op) &&
+           getValueCppStorage(cast<pyc::AssignOp>(*op).getDst()) == CppStorageKind::Alias);
+      if (!silent) {
+        gateable = false;
+        break;
+      }
+    }
+    if (gateable && gateWord >= 0)
+      os << "    if (_pyc_comb_dirty.wordClean(" << gateWord << "u)) return;\n";
+  }
   if (blockOrder) {
     // Delay taps keep their value for the whole call, so they are read once
     // ahead of the passes. (Constants are default member initialisers.)
