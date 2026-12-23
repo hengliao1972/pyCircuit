@@ -2221,6 +2221,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   if (!mod)
     return f.emitError("C++ emitter: missing parent module for instance resolution");
   std::vector<bool> instHasSequentialCallee{};
+  std::vector<char> instBoundary{};
 
   llvm::DenseMap<std::pair<Operation *, unsigned>, bool> clockOnlyMemo;
   if (!instances.empty()) {
@@ -2283,7 +2284,43 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     for (const auto &ii : instInfos) {
       instHasSequentialCallee.push_back(functionHasSequentialState(ii.callee, mod, seqMemo));
     }
+    // Parent side of the boundary protocol: a generated (non-ext) callee that
+    // is stateful (so tick_commit() force-invalidates it) emits the output
+    // bitmap and eval_state_only(); see isBoundaryChild below.
+    for (const auto &ii : instInfos)
+      instBoundary.push_back(!ii.ext && functionHasSequentialState(ii.callee, mod, seqMemo));
   }
+
+  // Boundary dirty-bitmap protocol (child side). A parent that force-invalidates
+  // a stateful child after every clock edge re-enters the child's eval() even
+  // when the child's inputs are unchanged. Two facts let that re-entry be made
+  // cheap, but only for a module that is *instantiated*: the top module has no
+  // parent to read a bitmap, and its unconditional output stores are already
+  // the right form.
+  //   1. Output dirty bitmap: the child marks each output port whose value it
+  //      actually changed; the parent sweeps only the marked ports.
+  //   2. eval_state_only(): eval() minus the once-per-eval input-port relay,
+  //      which is a no-op exactly when no input differs since the last eval().
+  const bool isInstantiated = llvm::any_of(mod.getOps<func::FuncOp>(), [&](func::FuncOp g) {
+    if (g.isDeclaration())
+      return false;
+    bool found = false;
+    g.walk([&](pyc::InstanceOp inst) {
+      auto calleeAttr = inst->getAttrOfType<FlatSymbolRefAttr>("callee");
+      if (calleeAttr && calleeAttr.getValue() == f.getSymName()) {
+        found = true;
+        return WalkResult::interrupt();
+      }
+      return WalkResult::advance();
+    });
+    return found;
+  });
+  llvm::DenseMap<Operation *, SeqStateKind> boundarySeqMemo{};
+  const bool isBoundaryChild =
+      isInstantiated && functionHasSequentialState(f, mod, boundarySeqMemo);
+  const unsigned outDirtyWords = isBoundaryChild
+                                      ? static_cast<unsigned>((f.getNumResults() + 63) / 64)
+                                      : 0u;
 
   auto instancePackedCacheWordCount = [&](const InstInfo &ii) -> unsigned {
     std::size_t words = 0;
@@ -2349,9 +2386,22 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     for (const auto &ii : instInfos) {
       auto inst = ii.op;
       os << "  bool " << ii.member << "_eval_cache_valid = false;\n";
+      const bool memberBoundary =
+          instIndex.count(inst.getOperation()) &&
+          instBoundary[instIndex.lookup(inst.getOperation())];
       if (usePackedInstanceEvalCache(ii)) {
         os << "  std::array<std::uint64_t, " << instancePackedCacheWordCount(ii) << "> " << ii.member
            << "_eval_cache_words{};\n";
+        if (memberBoundary) {
+          // (A parallel parent keeps the two flags but never touches them: its
+          // helper is not on the protocol; see boundaryInst. Deciding that here
+          // would need hasFullTopo, which is computed later.)
+          os << "  // Boundary protocol: set by tick_commit()'s forced invalidation,\n"
+             << "  // cleared by the instance helper; gates the child's eval_state_only().\n"
+             << "  bool " << ii.member << "_eval_cache_state_dirty = false;\n"
+             << "  // True once the packed snapshot has been taken at least once.\n"
+             << "  bool " << ii.member << "_eval_cache_was_valid = false;\n";
+        }
       } else {
         for (unsigned i = 0; i < inst.getNumOperands(); ++i) {
           if (i < ii.clockOnlyIn.size() && ii.clockOnlyIn[i])
@@ -2367,6 +2417,14 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       }
     }
     os << "\n";
+  }
+
+  if (isBoundaryChild) {
+    os << "  // Boundary output dirty bitmap (child side of the instance protocol).\n"
+       << "  // Bit i is set while output port i holds a value the parent has not yet\n"
+       << "  // copied; only this module's eval()/eval_state_only() set bits and only\n"
+       << "  // the parent's instance helper clears them.\n"
+       << "  std::array<std::uint64_t, " << outDirtyWords << "> _pyc_out_dirty{};\n\n";
   }
 
     struct NamedProbeInfo {
@@ -3799,6 +3857,27 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   // of on every dispatch: eval_comb_pass() and every SCC part that lists
   // them skip these. Only filled in the partial-schedule branch below.
   llvm::DenseSet<Operation *> oncePerEval;
+  // Port-only polled combs, for every schedule (oncePerEval is filled only in
+  // the partial-schedule branch). A boundary child's eval_state_only() skips
+  // exactly these: with no input changed since the last eval(), each is a
+  // re-copy of identical port values that wakes nothing.
+  llvm::DenseSet<Operation *> portOnlyCombs;
+  if (isBoundaryChild) {
+    for (Operation &op : top) {
+      auto comb = dyn_cast<pyc::CombOp>(op);
+      if (!comb || !hasDirtyPolledBoundaryInput(comb))
+        continue;
+      if (llvm::all_of(comb.getInputs(), [](Value input) {
+            if (isa<BlockArgument>(input))
+              return true;
+            Operation *def = input.getDefiningOp();
+            return def && isa<pyc::ConstantOp, arith::ConstantOp>(def);
+          }))
+        portOnlyCombs.insert(comb.getOperation());
+    }
+  }
+  // Set while emitting eval_state_only(); see emitEvalNode's polled branch.
+  bool skipPortRelay = false;
   bool hasFullTopo = topoOrder(/*includePrims=*/true, fullOrdered);
 
   // eval_comb_pass(): evaluate all combinational ops/assigns.
@@ -4253,6 +4332,14 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       }
     };
     if (usePackedCache) {
+      // Boundary-protocol instance: split "cache invalid" from "inputs changed"
+      // so a state-only re-entry (parent's tick_commit() invalidated us, no
+      // input differs) can take the child's eval_state_only() instead of a
+      // full eval(). The child's register commits woke the combs that read
+      // them, so its dispatch still runs; only the port relay is skipped.
+      const bool boundaryInst =
+          instBoundary[instIndex.lookup(ii.op)] && !parallelInstances;
+      std::string inputsChanged;
       os << "    std::array<std::uint64_t, " << instancePackedCacheWordCount(ii) << "> _pyc_inputs{};\n";
       os << "    std::size_t _pyc_inputs_off = 0;\n";
       for (unsigned i = 0; i < inst.getNumOperands(); ++i) {
@@ -4261,20 +4348,43 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
         std::string inValue = nt.get(inst.getOperand(i));
         os << "    pyc::cpp::appendPackedWireWords(_pyc_inputs, _pyc_inputs_off, " << inValue << ");\n";
       }
-      os << "    if (!" << changedFlag << " && (" << ii.member << "_eval_cache_words != _pyc_inputs)) " << changedFlag
-         << " = true;\n";
+      if (boundaryInst) {
+        inputsChanged = ii.member + "_eval_cache_inputs_changed";
+        os << "    const bool " << inputsChanged << " = (" << ii.member
+           << "_eval_cache_words != _pyc_inputs);\n";
+        os << "    // First-ever call has no meaningful snapshot: `was_valid` gates that.\n";
+        os << "    const bool " << ii.member << "_eval_cache_state_only = " << changedFlag
+           << " && !" << inputsChanged << " && " << ii.member << "_eval_cache_state_dirty && "
+           << ii.member << "_eval_cache_was_valid;\n";
+        os << "    " << changedFlag << " = " << changedFlag << " || " << inputsChanged << ";\n";
+      } else {
+        os << "    if (!" << changedFlag << " && (" << ii.member << "_eval_cache_words != _pyc_inputs)) " << changedFlag
+           << " = true;\n";
+      }
       os << "    if (" << changedFlag << ") {\n";
       for (unsigned i = 0; i < inst.getNumOperands(); ++i) {
         std::string inValue = nt.get(inst.getOperand(i));
         os << "      " << ii.member << "->" << ii.inPorts[i] << " = " << inValue << ";\n";
       }
-      os << "      " << ii.member << "->eval();\n";
+      if (boundaryInst) {
+        os << "      if (" << ii.member << "_eval_cache_state_only) {\n";
+        os << "        " << ii.member << "->eval_state_only();\n";
+        os << "      } else {\n";
+        os << "        " << ii.member << "->eval();\n";
+        os << "      }\n";
+      } else {
+        os << "      " << ii.member << "->eval();\n";
+      }
       os << "      " << ii.member << "_eval_cache_words = _pyc_inputs;\n";
       os << "    } else {\n";
       emitClockOnlyAssigns("      ");
       os << "    }\n";
       os << "    _pyc_inst_changed = " << changedFlag << ";\n";
       os << "    " << ii.member << "_eval_cache_valid = true;\n";
+      if (boundaryInst) {
+        os << "    " << ii.member << "_eval_cache_was_valid = true;\n";
+        os << "    " << ii.member << "_eval_cache_state_dirty = false;\n";
+      }
       os << "    #endif\n";
     } else {
       os << "    #ifndef PYC_DISABLE_VERSIONED_INPUT_CACHE\n";
@@ -4370,7 +4480,9 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     os << "      return false;\n";
     os << "    }\n";
     os << "    #endif\n";
-    for (unsigned i = 0; i < inst.getNumResults(); ++i) {
+    // Publish one child output into our copy and wake its direct-comb users.
+    // Used verbatim by the scalar sweep and, per set bit, by the bitmap sweep.
+    auto emitOneOutputSweep = [&](unsigned i) {
       Value result = inst.getResult(i);
       std::string resultName = nt.get(result);
       std::string childOutput = ii.member + "->" + ii.outPorts[i];
@@ -4384,7 +4496,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
         emitMetadataCombFanout(result, os, *schedule, combIndex, nt, "      ",
                                parallelInstances, "_pyc_inst_ch");
         os << "    }\n";
-        continue;
+        return;
       }
       os << "    if (" << resultName << " != " << childOutput << ") {\n";
       os << "      " << resultName << " = " << childOutput << ";\n";
@@ -4392,6 +4504,45 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       emitMetadataCombFanout(result, os, *schedule, combIndex, nt, "      ",
                              parallelInstances);
       os << "    }\n";
+    };
+    // Boundary-protocol instance: the child left a bit for every output it
+    // changed since our last sweep, so visit only those ports. The per-port
+    // compare stays: it decides whether *our* copy moved (and thus the
+    // fixed point) exactly as before; the bitmap only decides which ports to
+    // look at. Invariant it relies on: only the child writes its output
+    // ports, it sets a bit on every write that changes one, and we clear the
+    // bitmap after copying -- so an unmarked port equals our copy.
+    const bool boundarySweep =
+        instBoundary[instIndex.lookup(ii.op)] && !parallelInstances && usePackedCache;
+    if (boundarySweep) {
+      const unsigned words = static_cast<unsigned>((inst.getNumResults() + 63) / 64);
+      os << "    #ifndef PYC_DISABLE_INSTANCE_EVAL_CACHE\n";
+      os << "    std::uint64_t _pyc_out_dirty[" << words << "];\n";
+      for (unsigned w = 0; w < words; ++w) {
+        os << "    _pyc_out_dirty[" << w << "] = " << ii.member << "->_pyc_out_dirty[" << w << "];\n";
+        os << "    " << ii.member << "->_pyc_out_dirty[" << w << "] = 0;\n";
+      }
+      for (unsigned w = 0; w < words; ++w) {
+        os << "    if (_pyc_out_dirty[" << w << "] != 0) {\n";
+        os << "      for (std::uint64_t _pyc_bits = _pyc_out_dirty[" << w
+           << "]; _pyc_bits != 0; _pyc_bits &= _pyc_bits - 1) {\n";
+        os << "        switch (__builtin_ctzll(_pyc_bits)) {\n";
+        for (unsigned i = w * 64; i < std::min<unsigned>(inst.getNumResults(), (w + 1) * 64); ++i) {
+          os << "        case " << (i % 64) << ": {\n";
+          emitOneOutputSweep(i);
+          os << "        } break;\n";
+        }
+        os << "        }\n";
+        os << "      }\n";
+        os << "    }\n";
+      }
+      os << "    #else\n";
+      for (unsigned i = 0; i < inst.getNumResults(); ++i)
+        emitOneOutputSweep(i);
+      os << "    #endif\n";
+    } else {
+      for (unsigned i = 0; i < inst.getNumResults(); ++i)
+        emitOneOutputSweep(i);
     }
     // The fixed-point fallback converges on semantic output changes.
     os << "    _pyc_inst_changed = _pyc_inst_output_changed;\n";
@@ -4711,6 +4862,10 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
         os << indent << "  eval_comb_" << index << "();\n";
         os << indent << "}\n";
       } else {
+        // eval_state_only(): a port-only comb is the input-port relay; with no
+        // input changed it re-copies identical values, so leave it out.
+        if (skipPortRelay && portOnlyCombs.contains(comb.getOperation()))
+          return success();
         emitGuardedCombCall(comb, index, indent, os, nt, opts.combStats);
       }
       return success();
@@ -5131,6 +5286,10 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   } else if (hasFullTopo && !fullOrdered.empty()) {
     unsigned evalTopoChunkNodes =
         opts.evalTopoChunkNodes ? opts.evalTopoChunkNodes : ~0u;
+    // A boundary child emits eval() inline so eval_state_only() can share the
+    // same emitEvalNode line (and drop the relay from it).
+    if (isBoundaryChild)
+      evalTopoChunkNodes = ~0u;
     if (fullOrdered.size() > evalTopoChunkNodes) {
       topoEvalMethods.reserve((fullOrdered.size() + evalTopoChunkNodes - 1) / evalTopoChunkNodes);
       for (unsigned begin = 0, chunkIdx = 0; begin < fullOrdered.size(); begin += evalTopoChunkNodes, ++chunkIdx) {
@@ -5152,6 +5311,14 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     return f.emitError("missing return");
   auto emitOutputPublish = [&](llvm::StringRef indent) {
     for (auto [i, v] : llvm::enumerate(ret.getOperands())) {
+      if (isBoundaryChild) {
+        // Boundary children: the parent sweeps outputs through the boundary
+        // bitmap, so a port that changed must leave a bit behind.
+        os << indent << "if (" << outNames[i] << " != " << nt.get(v) << ") { "
+           << outNames[i] << " = " << nt.get(v) << "; _pyc_out_dirty[" << (i / 64)
+           << "] |= 0x" << llvm::utohexstr(1ull << (i % 64)) << "ull; }\n";
+        continue;
+      }
       if (isPlainEmittedName(outNames[i])) {
         os << indent << outNames[i] << " = " << nt.get(v) << ";\n";
         continue;
@@ -5161,7 +5328,12 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     }
   };
 
-  os << "  void eval() {\n";
+  // eval() body, shared with eval_state_only() (see isBoundaryChild). The
+  // only difference is `skipPortRelay`, which emitEvalNode consults for
+  // port-only polled combs (the input-port relay).
+  auto emitEvalMethod = [&](const char *methodName, bool withRelay) -> LogicalResult {
+  skipPortRelay = !withRelay;
+  os << "  void " << methodName << "() {\n";
   // A delay tap is state: its wire must carry the value of the last commit
   // even when nothing else is dirty and the gate returns early below. The
   // op also appears in the scheduled body, where the refresh is a no-op
@@ -5273,6 +5445,23 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   }
 
   os << "  }\n\n";
+  return success();
+  };
+  if (failed(emitEvalMethod("eval", /*withRelay=*/true)))
+    return failure();
+  // eval_state_only(): the parent calls this when it re-enters the child after
+  // a clock edge and no input differs from the child's last eval(). Then the
+  // port relay would copy identical values and wake nothing, while the ESSENT
+  // dispatch must still run: the child's register commits marked every comb
+  // that reads them, and those outputs may move. On a full-topology schedule
+  // (emitEvalNode line) the relay combs are left out; on any other schedule the
+  // method is textually a second eval(), which is correct, just not cheaper.
+  if (isBoundaryChild) {
+    os << "  // eval() minus the input-port relay; for the parent's state-only\n"
+       << "  // re-entry (no input differs since the last eval()).\n";
+    if (failed(emitEvalMethod("eval_state_only", /*withRelay=*/false)))
+      return failure();
+  }
 
   // tick_sample/tick_commit: two-phase sequential update (hierarchy-aware).
   //
@@ -5823,6 +6012,14 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     for (unsigned i = 0; i < instInfos.size(); ++i) {
       if (i < instHasSequentialCallee.size() && instHasSequentialCallee[i]) {
         os << "    " << instInfos[i].member << "_eval_cache_valid = false;\n";
+        // Boundary-protocol instance: tag this as a state-only invalidation.
+        // The helper still re-enters the child (its register commits woke
+        // combs), but through eval_state_only() rather than a full eval().
+        // A parallel parent's helper is not on the protocol (see
+        // boundaryInst), so it neither sets nor reads the tag.
+        if (instBoundary[i] && !parallelInstances &&
+            usePackedInstanceEvalCache(instInfos[i]))
+          os << "    " << instInfos[i].member << "_eval_cache_state_dirty = true;\n";
       }
     }
   }
