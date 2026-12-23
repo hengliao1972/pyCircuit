@@ -163,6 +163,11 @@ static llvm::cl::opt<unsigned> cppParallelInstances(
                    "enable it when the run has spare CPUs)"),
     llvm::cl::init(1));
 
+static llvm::cl::opt<unsigned> cppPublishBranchThreshold(
+    "cpp-publish-branch-threshold",
+    llvm::cl::desc("Emit a conditional-branch comb result publish when the result has at least this many marks (0 = always branchless; default 2)"),
+    llvm::cl::init(2));
+
 static llvm::cl::opt<std::string> cppManifestPath(
     "cpp-manifest",
     llvm::cl::desc("C++ compile manifest path (default: <out-dir>/cpp_compile_manifest.json)"),
@@ -2707,6 +2712,7 @@ int main(int argc, char **argv) {
       pyc::CppEmitterOptions cppEmitOpts;
       cppEmitOpts.probePlanPath = probePlanPath;
       cppEmitOpts.parallelInstances = cppParallelInstances;
+      cppEmitOpts.publishBranchThreshold = cppPublishBranchThreshold;
 
       // Collect direct dependencies per module for header includes.
       llvm::StringMap<llvm::SmallVector<std::string>> deps;
@@ -3067,6 +3073,7 @@ int main(int argc, char **argv) {
     pyc::CppEmitterOptions cppEmitOpts;
     cppEmitOpts.probePlanPath = probePlanPath;
     cppEmitOpts.parallelInstances = cppParallelInstances;
+    cppEmitOpts.publishBranchThreshold = cppPublishBranchThreshold;
     if (failed(pyc::emitCpp(*module, os, cppEmitOpts)))
       return 1;
     if (failed(writeSingleOutputStats()))

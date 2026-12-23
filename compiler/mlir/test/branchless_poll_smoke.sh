@@ -33,6 +33,7 @@ require() { grep -qF -- "$1" "$2" || fail "$3"; }
 python3 "${FANOUT}" > "${OUT}/fanout.mlir"
 mkdir -p "${OUT}/fanout"
 "${PYCC}" "${OUT}/fanout.mlir" --emit=cpp --cpp-parallel-instances=2 \
+  --cpp-publish-branch-threshold=0 \
   -o "${OUT}/fanout/branchless_poll.cpp"
 cat > "${OUT}/fanout/driver.cpp" <<'CPP'
 #include "branchless_poll.cpp"
