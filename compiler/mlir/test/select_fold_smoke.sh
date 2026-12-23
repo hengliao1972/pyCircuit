@@ -90,6 +90,29 @@ if ! grep -Eq 'pyc.prio_select %[0-9]+, \[%arg[0-9]+, %arg[0-9]+, %arg[0-9]+\], 
   exit 1
 fi
 
+# Shorted selects: constant index/OOB, all-default arms, duplicate or
+# constant priority conditions fold to values or plain mux.
+shorted_out="$ROOT/.pycircuit_out/gates/select_fold/out_select_fold_shorted.mlir"
+"$PYC_OPT" --pass-pipeline="$PIPE" \
+  "$ROOT/compiler/mlir/test/select_fold_shorted.mlir" -o "$shorted_out"
+if grep -Eq 'pyc\.(prio|indexed)_select' "$shorted_out"; then
+  echo "fail: shorted select was not folded ($shorted_out)" >&2
+  exit 1
+fi
+n_mux=$(grep -c "pyc.mux" "$shorted_out" || true)
+if [[ "$n_mux" != "2" ]]; then
+  echo "fail: shorted prio_select must fold to two plain mux (got $n_mux)" >&2
+  exit 1
+fi
+if ! grep -q 'pyc.add %arg1, %arg3' "$shorted_out"; then
+  echo "fail: shorted indexed_select arms/default did not fold to a/d" >&2
+  exit 1
+fi
+if ! grep -q 'return %arg2 : i4' "$shorted_out"; then
+  echo "fail: out-of-range constant indexed_select did not fold to default" >&2
+  exit 1
+fi
+
 # No select may carry a single-element list anywhere.
 for f in "$out" "$shared_out" "$unord_out" "$pair_out"; do
   if grep -E 'pyc\.(prio|indexed)_select .*\[[^],]*\]' "$f" >/dev/null; then
