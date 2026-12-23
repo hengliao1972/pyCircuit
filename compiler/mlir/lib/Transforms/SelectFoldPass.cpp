@@ -8,6 +8,7 @@
 //===----------------------------------------------------------------------===//
 
 #include "pyc/Transforms/Passes.h"
+#include "pyc/Transforms/StateOptimization.h"
 
 #include "pyc/Dialect/PYC/PYCOps.h"
 
@@ -43,6 +44,102 @@ static std::optional<uint64_t> constKey(Value v) {
       if (i.getValue().getBitWidth() <= 64)
         return i.getValue().getZExtValue();
   return std::nullopt;
+}
+
+static bool isObserved(Operation *op) {
+  return hasExternalObservationIdentity(op) ||
+         op->hasAttr("pyc.lazy_probe_wires") ||
+         op->hasAttr(lazyProbeSlicesAttrName());
+}
+
+// Folds constant indices/fallback-equal arms and duplicate or constant
+// priority conditions so unselected arms become dead.
+static bool simplifyShortedSelect(Operation *op, IRRewriter &b) {
+  if (isObserved(op))
+    return false;
+  if (auto indexed = dyn_cast<pyc::IndexedSelectOp>(op)) {
+    if (auto idx = constKey(indexed.getIndex())) {
+      uint64_t lo = static_cast<uint64_t>(indexed.getLo());
+      uint64_t n = indexed.getArms().size();
+      uint64_t rel = *idx - lo;
+      Value picked =
+          rel < n ? indexed.getArms()[rel] : indexed.getDefaultValue();
+      indexed.getResult().replaceAllUsesWith(picked);
+      b.eraseOp(indexed);
+      return true;
+    }
+    if (!indexed.getArms().empty() &&
+        llvm::all_of(indexed.getArms(), [&](Value arm) {
+          return arm == indexed.getDefaultValue();
+        })) {
+      indexed.getResult().replaceAllUsesWith(indexed.getDefaultValue());
+      b.eraseOp(indexed);
+      return true;
+    }
+    return false;
+  }
+  auto prio = dyn_cast<pyc::PrioSelectOp>(op);
+  if (!prio)
+    return false;
+  Value fallback = prio.getDefaultValue();
+  SmallVector<Value> conds, vals;
+  DenseSet<Value> seenConds;
+  bool changed = false;
+  bool wholeValue = false;
+  Value picked;
+  for (auto [cond, val] : llvm::zip(prio.getConds(), prio.getVals())) {
+    if (!seenConds.insert(cond).second) {
+      changed = true;
+      continue;
+    }
+    if (auto c = constKey(cond)) {
+      if (*c == 0) {
+        changed = true;
+        continue;
+      }
+      fallback = val;
+      changed = true;
+      if (conds.empty()) {
+        wholeValue = true;
+        picked = val;
+      }
+      break;
+    }
+    conds.push_back(cond);
+    vals.push_back(val);
+  }
+  while (!wholeValue && !conds.empty() && vals.back() == fallback) {
+    conds.pop_back();
+    vals.pop_back();
+    changed = true;
+  }
+  if (wholeValue) {
+    prio.getResult().replaceAllUsesWith(picked);
+    b.eraseOp(prio);
+    return true;
+  }
+  if (!changed)
+    return false;
+  if (conds.empty()) {
+    prio.getResult().replaceAllUsesWith(fallback);
+    b.eraseOp(prio);
+    return true;
+  }
+  b.setInsertionPoint(prio);
+  if (conds.size() == 1) {
+    auto mux = b.create<pyc::MuxOp>(prio.getLoc(), prio.getType(),
+                                    conds.front(), vals.front(), fallback);
+    mux->setAttrs(prio->getAttrs());
+    prio.getResult().replaceAllUsesWith(mux.getResult());
+    b.eraseOp(prio);
+    return true;
+  }
+  auto next = b.create<pyc::PrioSelectOp>(
+      prio.getLoc(), prio.getType(), fallback, conds, vals);
+  next->setAttrs(prio->getAttrs());
+  prio.getResult().replaceAllUsesWith(next.getResult());
+  b.eraseOp(prio);
+  return true;
 }
 
 // One mux spine collected outermost-first. A step whose false edge does not
@@ -236,6 +333,18 @@ public:
         deadEqs.insert(d);
         b.eraseOp(d);
       }
+    }
+
+    bool simplified = true;
+    while (simplified) {
+      simplified = false;
+      SmallVector<Operation *, 16> selects;
+      f.walk([&](Operation *op) {
+        if (isa<pyc::PrioSelectOp, pyc::IndexedSelectOp>(op))
+          selects.push_back(op);
+      });
+      for (Operation *op : selects)
+        simplified |= simplifyShortedSelect(op, b);
     }
   }
 };
