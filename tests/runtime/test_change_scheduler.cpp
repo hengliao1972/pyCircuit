@@ -42,6 +42,10 @@ void testDirtyBitset() {
   assert(dirty.mark(7));
   dirty.clear();
   assert(dirty.empty());
+  assert(dirty.mark(129));
+  assert(!dirty.empty());
+  assert(dirty.take(129));
+  assert(dirty.empty());
 }
 
 // 5 lanes: lane0 -> {(1,0x6)}, lane2 -> {(0,0x1),(1,0x30)}, others none.

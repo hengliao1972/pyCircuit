@@ -1150,6 +1150,10 @@ static void emitGuardedMetadataCombFanout(
 }
 
 static bool isDirtyDrivenInput(Value input) {
+  // A forwarding wire/alias keeps its driver's schedule fanout, so the
+  // driver's dirty mark already wakes this consumer.
+  while (Value target = getValueCppAliasTarget(input))
+    input = target;
   Operation *producer = input.getDefiningOp();
   return producer && isChangeScheduleNode(producer);
 }
@@ -1201,31 +1205,62 @@ static bool isPlainEmittedName(llvm::StringRef name) {
          });
 }
 
-static void emitCombInputGuard(
-    pyc::CombOp comb, llvm::raw_ostream &os, NameTable &nt, unsigned idx) {
-  // Dispatchers take the comb's dirty bit; only a comb with inputs that no
-  // producer wakes takes it again to poll them.
-  if (!hasDirtyPolledBoundaryInput(comb))
-    return;
-  os << "    bool _pyc_comb_inputs_changed = _pyc_comb_dirty.take(" << idx
-     << "u);\n";
+// Emit a call to eval_comb_<idx> guarded by the dirty bit and its boundary
+// input snapshots, so an unchanged comb never enters the body.
+static void emitGuardedCombCall(pyc::CombOp comb, unsigned idx,
+                                llvm::StringRef indent, llvm::raw_ostream &os,
+                                NameTable &nt) {
+  llvm::SmallVector<std::pair<unsigned, Value>> boundary;
+  bool allPlain = true;
   for (auto [inputIndex, input] : llvm::enumerate(comb.getInputs())) {
     if (isDirtyDrivenInput(input))
       continue;
+    boundary.emplace_back(inputIndex, input);
+    allPlain &= isPlainEmittedName(nt.get(input));
+  }
+  // One OR-reduction condition speculatively checks the dirty bit and every
+  // boundary snapshot; only a change updates snapshots and enters the body.
+  if (allPlain) {
+    const unsigned word = idx / 64;
+    const std::uint64_t bit = std::uint64_t{1} << (idx % 64);
+    os << indent << "{\n";
+    os << indent << "  const std::uint64_t _pyc_comb_guard = (_pyc_comb_dirty.word("
+       << word << "u) & 0x" << llvm::utohexstr(bit) << "ull)";
+    for (auto [inputIndex, input] : boundary)
+      os << " | (_pyc_comb_" << idx << "_input_" << inputIndex << " != "
+         << nt.get(input) << ")";
+    os << ";\n";
+    os << indent << "  if (_pyc_comb_guard != 0) {\n";
+    os << indent << "    _pyc_comb_dirty.take(" << idx << "u);\n";
+    for (auto [inputIndex, input] : boundary)
+      os << indent << "    _pyc_comb_" << idx << "_input_" << inputIndex << " = "
+         << nt.get(input) << ";\n";
+    os << indent << "    eval_comb_" << idx << "();\n";
+    os << indent << "  }\n";
+    os << indent << "}\n";
+    return;
+  }
+  os << indent << "{\n";
+  os << indent << "  bool _pyc_comb_inputs_changed = _pyc_comb_dirty.take(" << idx
+     << "u);\n";
+  for (auto [inputIndex, input] : boundary) {
     std::string cacheName = "_pyc_comb_" + std::to_string(idx) + "_input_" +
                             std::to_string(inputIndex);
     if (isPlainEmittedName(nt.get(input))) {
-      os << "    _pyc_comb_inputs_changed |= (" << cacheName << " != "
+      os << indent << "  _pyc_comb_inputs_changed |= (" << cacheName << " != "
          << nt.get(input) << ");\n";
-      os << "    " << cacheName << " = " << nt.get(input) << ";\n";
+      os << indent << "  " << cacheName << " = " << nt.get(input) << ";\n";
       continue;
     }
-    os << "    if (" << cacheName << " != " << nt.get(input) << ") {\n";
-    os << "      " << cacheName << " = " << nt.get(input) << ";\n";
-    os << "      _pyc_comb_inputs_changed = true;\n";
-    os << "    }\n";
+    os << indent << "  if (" << cacheName << " != " << nt.get(input) << ") {\n";
+    os << indent << "    " << cacheName << " = " << nt.get(input) << ";\n";
+    os << indent << "    _pyc_comb_inputs_changed = true;\n";
+    os << indent << "  }\n";
   }
-  os << "    if (!_pyc_comb_inputs_changed) return;\n";
+  os << indent << "  if (_pyc_comb_inputs_changed) {\n";
+  os << indent << "    eval_comb_" << idx << "();\n";
+  os << indent << "  }\n";
+  os << indent << "}\n";
 }
 
 // Lane marks: per fused loop, the lanes whose next-state value is one result
@@ -1426,7 +1461,6 @@ static LogicalResult emitCombMethod(pyc::CombOp comb,
     }
 
     os << "  inline void eval_comb_" << idx << "() {\n";
-    emitCombInputGuard(comb, os, nt, idx);
     for (const std::string &partName : partMethods)
       os << "    " << partName << "();\n";
 
@@ -1454,7 +1488,6 @@ static LogicalResult emitCombMethod(pyc::CombOp comb,
   std::string methodName = "eval_comb_" + std::to_string(idx);
   os << "  inline void " << methodName << "() {\n";
   placement.beginMethod(methodName);
-  emitCombInputGuard(comb, os, nt, idx);
 
   auto y = dyn_cast_or_null<pyc::YieldOp>(b.getTerminator());
   if (!y)
@@ -3627,7 +3660,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
           }
         }
       } else {
-        os << "    eval_comb_" << index << "();\n";
+        emitGuardedCombCall(comb, index, "    ", os, nt);
       }
       ++opIdx;
       continue;
@@ -4321,7 +4354,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
         os << indent << "  eval_comb_" << index << "();\n";
         os << indent << "}\n";
       } else {
-        os << indent << "eval_comb_" << index << "();\n";
+        emitGuardedCombCall(comb, index, indent, os, nt);
       }
       return success();
     }
@@ -4765,11 +4798,12 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
 
   os << "  void eval() {\n";
   if (evalGateOn) {
-    os << "    if (_pyc_eval_gate_valid && _pyc_comb_dirty.empty()";
+    os << "    const std::uint64_t _pyc_eval_gate_miss = !_pyc_eval_gate_valid | !_pyc_comb_dirty.empty()";
     for (unsigned argIndex : evalGateArgs)
-      os << "\n        && _pyc_eval_gate_in_" << argIndex << " == "
-         << nt.get(f.getArgument(argIndex));
-    os << ") {\n";
+      os << "\n        | (_pyc_eval_gate_in_" << argIndex << " != "
+         << nt.get(f.getArgument(argIndex)) << ")";
+    os << ";\n";
+    os << "    if (_pyc_eval_gate_miss == 0) {\n";
     emitOutputPublish("      ");
     os << "      return;\n    }\n";
   }
@@ -4870,6 +4904,9 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
           llvm::StringRef indent, auto &&emitCall) {
         llvm::SmallVector<unsigned> inputs = tickSnapshotInputs(operands);
         std::string dirty = "_pyc_tick_dirty_" + key.str();
+        const bool allPlain = llvm::all_of(inputs, [&](unsigned index) {
+          return isPlainEmittedName(nt.get(operands[index]));
+        });
         auto emitPolls = [&](llvm::StringRef ind, const std::string &start) {
           os << ind << "bool " << dirty << " = " << start << ";\n";
           for (unsigned index : inputs) {
@@ -4889,12 +4926,45 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
             os << ind << "}\n";
           }
         };
+        // Speculative poll: one OR-reduction condition checks validity and
+        // every snapshot; only a change updates snapshots and calls.
+        auto emitSpeculativePoll = [&](llvm::StringRef ind, bool withValid) {
+          os << ind << "const std::uint64_t " << dirty << " =\n";
+          os << ind << "    ";
+          bool first = true;
+          if (withValid) {
+            os << "!" << key << "_tick_inputs_valid";
+            first = false;
+          }
+          for (unsigned index : inputs) {
+            if (!first)
+              os << " | ";
+            os << "(" << key << "_tick_input_" << index << " != "
+               << nt.get(operands[index]) << ")";
+            first = false;
+          }
+          if (first)
+            os << "0ull";
+          os << ";\n";
+          os << ind << "if (" << dirty << " != 0) {\n";
+          if (withValid)
+            os << ind << "  " << key << "_tick_inputs_valid = true;\n";
+          for (unsigned index : inputs)
+            os << ind << "  " << key << "_tick_input_" << index << " = "
+               << nt.get(operands[index]) << ";\n";
+          emitCall((ind + "  ").str());
+          os << ind << "}\n";
+        };
         if (!llvm::any_of(operands, isFastClockInput)) {
-          emitPolls(indent, "!" + key.str() + "_tick_inputs_valid");
-          os << indent << key << "_tick_inputs_valid = true;\n";
-          os << indent << "if (" << dirty << ") {\n";
-          emitCall((indent + "  ").str());
-          os << indent << "}\n";
+          if (allPlain) {
+            emitSpeculativePoll(indent, /*withValid=*/true);
+          } else {
+            emitPolls(indent, "!" + key.str() + "_tick_inputs_valid");
+            os << indent << key << "_tick_inputs_valid = true;\n";
+            os << indent << "if (" << dirty << ") {\n";
+            emitCall((indent + "  ").str());
+            os << indent << "}\n";
+          }
           return;
         }
         // A rising edge is due regardless; the falling edge still calls but
@@ -4917,10 +4987,14 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
           return;
         }
         os << " else {\n";
-        emitPolls((indent + "  ").str(), "false");
-        os << indent << "  if (" << dirty << ") {\n";
-        emitCall((indent + "    ").str());
-        os << indent << "  }\n";
+        if (allPlain) {
+          emitSpeculativePoll((indent + "  ").str(), /*withValid=*/false);
+        } else {
+          emitPolls((indent + "  ").str(), "false");
+          os << indent << "  if (" << dirty << ") {\n";
+          emitCall((indent + "    ").str());
+          os << indent << "  }\n";
+        }
         os << indent << "}\n";
       };
 

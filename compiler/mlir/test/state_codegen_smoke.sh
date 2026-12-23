@@ -90,6 +90,13 @@ python3 "${TEST}/check_state_retime_models.py" \
 # The model-level eval gate must leave evaluated results unchanged.
 "${PYCC}" "${TEST}/eval_gate_model.mlir" --emit=cpp -o "${TMP_DIR}/eval-gate.hpp"
 grep -q '_pyc_eval_gate_valid' "${TMP_DIR}/eval-gate.hpp"
+grep -q 'const std::uint64_t _pyc_eval_gate_miss = ' "${TMP_DIR}/eval-gate.hpp"
+grep -q '_pyc_eval_gate_miss == 0' "${TMP_DIR}/eval-gate.hpp"
+test "$(grep -c '| (_pyc_eval_gate_in_' "${TMP_DIR}/eval-gate.hpp")" -eq 3
+if grep -q '&& _pyc_eval_gate_in_' "${TMP_DIR}/eval-gate.hpp"; then
+  echo "fail: eval gate kept the chained input compares" >&2
+  exit 1
+fi
 "${CXX:-c++}" -std=c++17 -O2 -I"${ROOT}/runtime" \
   -DMODEL_HEADER="\"${TMP_DIR}/eval-gate.hpp\"" \
   "${TEST}/eval_gate_model.cpp" -o "${TMP_DIR}/eval-gate"
