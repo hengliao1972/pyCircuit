@@ -20,7 +20,7 @@ int main() {
 
   dut.a = pyc::cpp::Wire<8>(0xa5);
   dut.b = pyc::cpp::Wire<8>(0x3c);
-  dut.eval();
+  dut.step();
   if (out->readU64() != UINT64_C(0x24))
     return 2;
   return 0;

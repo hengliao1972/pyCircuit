@@ -19,16 +19,7 @@ int main() {
     model.en = pyc::cpp::Wire<1>(en ? 1 : 0);
     model.in = pyc::cpp::Wire<1>(in ? 1 : 0);
     model.din = pyc::cpp::Wire<8>(din);
-    model.clk = pyc::cpp::Wire<1>(0);
-    model.eval();
-    model.tick_sample();
-    model.tick_commit();
-    model.eval();
-    model.clk = pyc::cpp::Wire<1>(1);
-    model.eval();
-    model.tick_sample();
-    model.tick_commit();
-    model.eval();
+    model.step();
 
     const bool oldQa = qa;
     if (reset) {

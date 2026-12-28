@@ -23,16 +23,7 @@ int main() {
     model.sel = pyc::cpp::Wire<1>(sel ? 1 : 0);
     model.a = pyc::cpp::Wire<8>(a);
     model.b = pyc::cpp::Wire<8>(b);
-    model.clk = pyc::cpp::Wire<1>(0);
-    model.eval();
-    model.tick_sample();
-    model.tick_commit();
-    model.eval();
-    model.clk = pyc::cpp::Wire<1>(1);
-    model.eval();
-    model.tick_sample();
-    model.tick_commit();
-    model.eval();
+    model.step();
 
     // Software model: the parent's q samples the instance output as it was
     // before the edge; the leaf and the parent's q2 update on their enables.

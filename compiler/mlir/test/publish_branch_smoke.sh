@@ -44,14 +44,14 @@ int main() {
   dut.a = pyc::cpp::Wire<8>(0x12);
   dut.mask = pyc::cpp::Wire<8>(0xff);
   dut.bias = pyc::cpp::Wire<8>(0x03);
-  dut.eval();
+  dut.step();
   if (dut.child_out.word(0) != 0x12 || dut.result.word(0) != 0x01)
     return 1;
   dut.mask = pyc::cpp::Wire<8>(0);
-  dut.eval();
+  dut.step();
   if (dut.child_out.word(0) != 0 || dut.result.word(0) != 0x03)
     return 2;
-  dut.eval();
+  dut.step();
   if (dut.child_out.word(0) != 0 || dut.result.word(0) != 0x03)
     return 3;
   return 0;

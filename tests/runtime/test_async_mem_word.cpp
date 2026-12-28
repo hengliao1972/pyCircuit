@@ -76,9 +76,7 @@ struct Fixture {
   std::vector<std::uint8_t> ref = std::vector<std::uint8_t>(Depth, 0u);
 
   void tick() {
-    clk = Wire<1>(0);
-    m.tick_sample();
-    clk = Wire<1>(1);
+    
     m.tick_sample();
   }
 

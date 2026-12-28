@@ -41,23 +41,19 @@ void checkReg() {
   Wire<8> d(0x12), init(0x7), q(0);
   pycReg<8> reg(clk, rst, en, d, init, q);
 
-  clk = Wire<1>(1);
+  
   reg.tick_sample();
   assert(reg.tick_commit() == BaseElement::kChanged);
   assert(q.value() == 0x12u);
 
   // Repeating the same level is not an edge and must not report a change.
-  clk = Wire<1>(0);
-  reg.tick_sample();
-  clk = Wire<1>(1);
+  
   reg.tick_sample();
   assert(reg.tick_commit() == mask_t{0});
 
   // Reset takes precedence over enable.
   rst = Wire<1>(1);
-  clk = Wire<1>(0);
-  reg.tick_sample();
-  clk = Wire<1>(1);
+  
   reg.tick_sample();
   assert(reg.tick_commit() == BaseElement::kChanged);
   assert(q.value() == 0x7u);
@@ -70,7 +66,7 @@ void checkFifo() {
 
   in_valid = Wire<1>(1);
   in_data = Wire<8>(0x5a);
-  clk = Wire<1>(1);
+  
   fifo.tick_sample();
   const mask_t pushed = fifo.tick_commit();
   fifo.eval();
@@ -93,7 +89,7 @@ void checkAsyncMem() {
   const Wire<1> *wstrbs[] = {&wstrb};
   pycAsyncMemNM<4, 8, 16, 1, 1> mem(clk, rens, raddrs, rdatas, wvalids, waddrs, wdatas, wstrbs);
 
-  clk = Wire<1>(1);
+  
   mem.tick_sample();
   (void)mem.tick_commit();
   mem.eval();
@@ -105,7 +101,7 @@ void checkCdc() {
   Wire<8> in(0x3c), out(0);
   pycCdcSync<8, 1> cdc(clk, rst, in, out);
 
-  clk = Wire<1>(1);
+  
   cdc.tick_sample();
   assert(cdc.tick_commit() == BaseElement::kChanged);
   assert(out.value() == 0x3cu);
@@ -119,7 +115,7 @@ void checkEvalEquivalence() {
   pycReg<8> a(clk, rst, en, d, init, qA);
   pycReg<8> b(clk, rst, en, d, init, qB);
 
-  clk = Wire<1>(1);
+  
   const mask_t mEval = a.eval();
   b.tick_sample();
   const mask_t mTwo = b.tick_commit();
@@ -128,8 +124,7 @@ void checkEvalEquivalence() {
   assert(qA.value() == qB.value());
   assert((mEval & BaseElement::kChanged) != 0);
 
-  // A non-edge publishes nothing and reports no change.
-  clk = Wire<1>(0);
+  // An unchanged next value publishes nothing and reports no change.
   assert(a.eval() == mask_t{0});
   assert(qA.value() == qB.value());
 }

@@ -81,8 +81,8 @@ def main() -> None:
                     raise AssertionError(f"{source} {mode}: loop lowering={looped}")
                 if mode == "loop":
                     check_pending_walk(text, source)
-                i = text.find("if (_pyc_fused_rise)")
-                j = text.find("void tick_commit()")
+                i = text.find("const bool _pyc_fused_ctl_0")
+                j = text.find("void step()")
                 if mode == "loop" and i >= 0 and j > i:
                     # The fused commit must stay single-phase and table-
                     # driven: direct_commit() with no per-lane emitted dirty

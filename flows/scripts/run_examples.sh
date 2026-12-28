@@ -677,8 +677,8 @@ else
       pyc_warn "positive check failed: missing tick_commit() API"
       fail=1
     fi
-    if grep -q "void step();" "${h}"; then
-      pyc_warn "positive check failed: step() forwarder should be gone"
+    if ! grep -q "void step();" "${h}"; then
+      pyc_warn "positive check failed: missing step() API"
       fail=1
     fi
   fi

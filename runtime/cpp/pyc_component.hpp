@@ -68,16 +68,10 @@ public:
     pending = static_cast<Derived *>(this)->sample();
   }
 
-  // Edge detection for this component's clock domain: the only state is the
-  // previous level, which belongs to the component that owns the wire.
-  inline bool rise(bool clkNow) {
-    const bool isRise = !clkPrev && clkNow;
-    clkPrev = clkNow;
-    return isRise;
-  }
+  // The caller invokes the entries at a rising edge of the element's clock.
+  static inline bool rise(bool) { return true; }
 
   Wire<1> &clk;
-  bool clkPrev = false;
   bool pending = false;
 };
 

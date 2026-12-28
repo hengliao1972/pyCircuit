@@ -101,9 +101,9 @@ struct Ref {
 }
 
 // One simulation. Probes are bound before cycle `probeAt` (never when
-// kNever); once bound, every register's write-intent flag is checked at each
-// rising edge against the software model: staged after tick_sample, and still
-// set after the transfer for lanes whose storage is read post-transfer.
+// kNever); once bound, every register's write-intent flag is checked after each
+// step against the software model for lanes whose storage is read
+// post-transfer.
 std::uint64_t run(unsigned probeAt) {
     const pyc::cpp::Wire<8> Model::*const bankQ[kBank] = {
       &Model::q_0, &Model::q_1, &Model::q_2, &Model::q_3, &Model::q_4, &Model::q_5,
@@ -174,20 +174,7 @@ std::uint64_t run(unsigned probeAt) {
     model.b = pyc::cpp::Wire<8>(b);
     model.w = pyc::cpp::Wire<70>({w[0], w[1]});
     model.ks = pyc::cpp::Wire<64>(ks);
-    model.clk = pyc::cpp::Wire<1>(0);
-    model.eval();
-    model.tick_sample();
-    model.tick_commit();
-    model.eval();
-    model.clk = pyc::cpp::Wire<1>(1);
-    model.eval();
-    model.tick_sample();
-    if (bound)
-      for (unsigned i = 0; i < kProbes; ++i)
-        if (*entry[i]->write_valid != expected[i])
-          flagMismatch(cycle, i, *entry[i]->write_valid, expected[i]);
-    model.tick_commit();
-    model.eval();
+    model.step();
 
     assert(model.q_port.value() == ref.q_port);
     assert(model.q_port2.value() == ref.q_port2);

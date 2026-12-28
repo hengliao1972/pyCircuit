@@ -11,12 +11,7 @@ static_assert(std::is_same_v<decltype(std::declval<pycDelayLine<8, 2>&>().tick_c
 
 namespace {
 
-void posedge(pycDelayLine<8, 2> &delay, Wire<1> &clk) {
-  clk = Wire<1>(0);
-  delay.tick_sample();
-  clk = Wire<1>(1);
-  delay.tick_sample();
-}
+void posedge(pycDelayLine<8, 2> &delay) { delay.tick_sample(); }
 
 void testScalarCommitReportsTailChange() {
   Wire<1> clk{}, rst{}, en{};
@@ -30,7 +25,7 @@ void testScalarCommitReportsTailChange() {
   rst = Wire<1>(1);
   en = Wire<1>(0);
   init = Wire<8>(0);
-  posedge(delay, clk);
+  posedge(delay);
   // The commit advances state, so tap consumers must wake (has_pending);
   // tail-q consumers only wake when the tail value itself changes.
   assert(delay.has_pending());
@@ -41,7 +36,7 @@ void testScalarCommitReportsTailChange() {
   rst = Wire<1>(0);
   en = Wire<1>(1);
   d = Wire<8>(7);
-  posedge(delay, clk);
+  posedge(delay);
   // Tail q is still 0, but tap(1) shifted from 0 to 7: tick_commit reports
   // no tail change while has_pending() (checked before the commit) is what
   // wakes tap consumers.
@@ -51,13 +46,13 @@ void testScalarCommitReportsTailChange() {
   assert(delay.tap(1).value() == 7);
 
   d = Wire<8>(9);
-  posedge(delay, clk);
+  posedge(delay);
   assert(delay.has_pending());
   assert(delay.tick_commit());
   assert(q.value() == 7);
 
   d = Wire<8>(11);
-  posedge(delay, clk);
+  posedge(delay);
   assert(delay.tick_commit());
   assert(q.value() == 9);
 }

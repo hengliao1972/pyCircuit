@@ -22,23 +22,21 @@ int main() {
   wv1=Wire<1>{1}; wa1=Wire<5>{7}; wd1=Wire<64>{0xBB}; st1=Wire<8>{0xFF};
   wv2=Wire<1>{1}; wa2=Wire<5>{7}; wd2=Wire<64>{0xCC}; st2=Wire<8>{0xFF};
   ra0=Wire<5>{7}; ra1=Wire<5>{7};
-  clk=Wire<1>{1}; m.tick_sample();
+  m.tick_sample();
   auto c = m.tick_commit();
   if (rd0.value()!=0xCC || rd1.value()!=0xCC) { printf("FAIL fwd3: %lx %lx\n",(unsigned long)rd0.value(),(unsigned long)rd1.value()); return 1; }
   if (!(c & 3)) { puts("FAIL change bits"); return 1; }
   // 沿2：port0 全字写 addr9=0xDD..DD，port1 strb 只开 byte1 写 0x11 → 0xDD..D11D（byte1 被 port1 覆盖）
-  clk=Wire<1>{0}; m.tick_sample(); m.tick_commit();
   wv0=Wire<1>{1}; wa0=Wire<5>{9}; wd0=Wire<64>{0xDDDDDDDDDDDDDDDDull}; st0=Wire<8>{0xFF};
   wv1=Wire<1>{1}; wa1=Wire<5>{9}; wd1=Wire<64>{0x1111111111111111ull}; st1=Wire<8>{0x02};
   wv2=Wire<1>{0};
   ra0=Wire<5>{9}; ra1=Wire<5>{9};
-  clk=Wire<1>{1}; m.tick_sample(); m.tick_commit();
+  m.tick_sample(); m.tick_commit();
   if (rd0.value()!=0xDDDDDDDDDDDD11DDull) { printf("FAIL strb: %lx\n",(unsigned long)rd0.value()); return 1; }
   // 沿3：双读口读不同地址
-  clk=Wire<1>{0}; m.tick_sample(); m.tick_commit();
   wv0=Wire<1>{0}; wv1=Wire<1>{0};
   ra0=Wire<5>{7}; ra1=Wire<5>{9};
-  clk=Wire<1>{1}; m.tick_sample(); m.tick_commit();
+  m.tick_sample(); m.tick_commit();
   if (rd0.value()!=0xCC || rd1.value()!=0xDDDDDDDDDDDD11DDull) { printf("FAIL rd2: %lx %lx\n",(unsigned long)rd0.value(),(unsigned long)rd1.value()); return 1; }
   // read_mode=old: read-during-write must return the PRE-write data.
   using O = pyc::cpp::pycSyncMemNM<5, 64, 32, 1, 1, true>;
@@ -52,12 +50,11 @@ int main() {
   const pyc::cpp::Wire<64> *owdatas[] = {&owd};
   const pyc::cpp::Wire<8> *owstrbs[] = {&ost};
   O om(clk, orens, oraddrs, ordatas, owvs, owaddrs, owdatas, owstrbs);
-  clk=Wire<1>{0}; om.tick_sample(); om.tick_commit();
   owv=Wire<1>{1}; owa=Wire<5>{3}; owd=Wire<64>{0x55}; ost=Wire<8>{0xFF}; ora=Wire<5>{3};
-  clk=Wire<1>{1}; om.tick_sample(); om.tick_commit();
+  om.tick_sample(); om.tick_commit();
   if (ord.value()!=0) { printf("FAIL old-rdw: read %lx, want pre-write 0\n",(unsigned long)ord.value()); return 1; }
-  clk=Wire<1>{0}; om.tick_sample(); om.tick_commit(); ora=Wire<5>{3};
-  clk=Wire<1>{1}; om.tick_sample(); om.tick_commit();
+  ora=Wire<5>{3};
+  om.tick_sample(); om.tick_commit();
   if (ord.value()!=0x55) { printf("FAIL old-next: read %lx, want 0x55\n",(unsigned long)ord.value()); return 1; }
   // Optional static init is visible before the first edge.
   static const std::uint64_t initWords[8] = {0x11223344ull, 0, 0, 0, 0, 0, 0, 0x55667788ull};
@@ -94,9 +91,8 @@ int main() {
   pyc::cpp::pycSyncMemNM<5, 64, 32, 1, 1> cm(cclk, crens, craddrs, crdatas, cwvs, cwaddrs, cwdatas, cwstrbs);
   for (unsigned i = 0; i < 16; ++i) {
     cwd = Wire<64>{crd.value() + 1};
-    cclk = Wire<1>{1}; cm.tick_sample(); cm.tick_commit();
+    cm.tick_sample(); cm.tick_commit();
     cwd = Wire<64>{crd.value() + 1};
-    cclk = Wire<1>{0}; cm.tick_sample(); cm.tick_commit();
   }
   if (crd.value() != 16) { printf("FAIL posedge counter: %lx\n",(unsigned long)crd.value()); return 1; }
 

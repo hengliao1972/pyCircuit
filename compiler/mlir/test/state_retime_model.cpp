@@ -25,16 +25,7 @@ int main() {
     model.en = pyc::cpp::Wire<1>(enable ? 1 : 0);
     model.in = pyc::cpp::Wire<8>(input);
     model.rhs = pyc::cpp::Wire<8>(rhs);
-    model.clk = pyc::cpp::Wire<1>(0);
-    model.eval();
-    model.tick_sample();
-    model.tick_commit();
-    model.eval();
-    model.clk = pyc::cpp::Wire<1>(1);
-    model.eval();
-    model.tick_sample();
-    model.tick_commit();
-    model.eval();
+    model.step();
 
     if (reset) {
       q0 = 3;

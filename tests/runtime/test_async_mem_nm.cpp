@@ -53,12 +53,10 @@ int main() {
   ra1 = Wire<5>{8};
   m.eval();
   assert(rd0.value() == 0u); // pre-write
-  clk = Wire<1>{1};
+  
   m.tick_sample();
   m.tick_commit();
   m.eval();
-  clk = Wire<1>{0};
-  m.tick_sample();
   assert(rd0.value() == 0xBBBBBBBBu);
   assert(rd1.value() == 0xBBBBBBBBu);
 
@@ -73,12 +71,10 @@ int main() {
   ra1 = Wire<5>{12};
   m.eval();
   assert(rd0.value() == 0u);
-  clk = Wire<1>{1};
+  
   m.tick_sample();
   m.tick_commit();
   m.eval();
-  clk = Wire<1>{0};
-  m.tick_sample();
   assert(rd0.value() == 0x00003300u);
 
   // ren gates a combinational read to 0.
@@ -116,13 +112,10 @@ int main() {
   };
   for (unsigned i = 0; i < 16; ++i) {
     settle();
-    cclk = Wire<1>{1};
+    
     cnt.tick_sample();
     cnt.tick_commit();
     settle();
-    cclk = Wire<1>{0};
-    cnt.tick_sample();
-    cnt.tick_commit();
   }
   settle();
   assert(crd.value() == 16);

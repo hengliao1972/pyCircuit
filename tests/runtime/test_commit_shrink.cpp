@@ -53,32 +53,20 @@ int runGroup(const char *name, unsigned lanes, RegLoop &loop, Wire<1> &clk,
     for (unsigned i = 0; i < lanes; ++i)
       loop.lane_pending(i);
 
-  bool prev = false;
   for (unsigned c = 0; c < kCycles; ++c) {
-    const bool now = (c % 4) != 1;  // periodic idle + edges
-    clk = Wire<1>{now ? 1u : 0u};
     rst = Wire<1>{(c % 97) == 13 ? 1u : 0u};
     en = Wire<1>{(c % 17) == 5 ? 0u : 1u};
     for (unsigned i = 0; i < lanes; ++i)
       if (rng() % 3 == 0)
         l[i].d = Wire<W>{rng()};
-    const bool rise = (!prev) & now;
-    prev = now;
-    const bool go = rise && (rst.toBool() | en.toBool());
+    const bool go = rst.toBool() | en.toBool();
 
-    // Reference: per-object sampling on the edge, commit right after.
-    if (rise)
-      for (auto &r : ref)
-        r.tick_sample();
-    else
-      for (auto &r : ref)
-        r.tick_sample();
-    // Fused path: the generated code only calls direct_commit() on the edge.
-    const std::vector<std::uint64_t> *dirty =
-        rise ? &loop.direct_commit() : nullptr;
+    for (auto &r : ref)
+      r.tick_sample();
+    const std::vector<std::uint64_t> &dirty = loop.direct_commit();
     for (unsigned i = 0; i < lanes; ++i) {
       const bool changed = ref[i].tick_commit();
-      const bool wakeBit = dirty != nullptr && bit(*dirty, i);
+      const bool wakeBit = bit(dirty, i);
       if (changed != wakeBit) {
         std::fprintf(stderr, "%s: wake mismatch cycle %u lane %u\n", name, c, i);
         return 1;
@@ -98,7 +86,7 @@ int runGroup(const char *name, unsigned lanes, RegLoop &loop, Wire<1> &clk,
                        name, c, i);
           return 1;
         }
-        if (rise && *loop.lane_pending(i) != go) {
+        if (*loop.lane_pending(i) != go) {
           std::fprintf(stderr, "%s: pending mismatch cycle %u lane %u\n", name,
                        c, i);
           return 1;
@@ -144,24 +132,15 @@ int runWakeConsume() {
   std::mt19937_64 rng(0x5EED);
   FusedLaneWake<kLanes, 0> wake{};  // empty fanout: apply() only consumes
   DirtyBitset<256> comb;
-  bool prev = false;
   unsigned dirtyEdges = 0;
   for (unsigned c = 0; c < kCycles; ++c) {
-    const bool now = (c % 4) != 1;
-    clk = Wire<1>{now ? 1u : 0u};
     rst = Wire<1>{(c % 89) == 11 ? 1u : 0u};
     en = Wire<1>{(c % 19) == 7 ? 0u : 1u};
     for (unsigned i = 0; i < kLanes; ++i)
       if (rng() % 3 == 0)
         d[i] = Wire<8>{rng()};
-    const bool rise = (!prev) & now;
-    prev = now;
-    // Mirror the generated drive: the reference sees every clock level, so its
-    // previous-level latch stays in sync across falling edges too.
     for (auto &r : ref)
       r.tick_sample();
-    if (!rise)
-      continue;
     std::vector<std::uint64_t> &bits = loop.direct_commit();
     const std::vector<std::uint64_t> expected = [&] {
       std::vector<std::uint64_t> m((kLanes + 63) / 64, std::uint64_t{0});

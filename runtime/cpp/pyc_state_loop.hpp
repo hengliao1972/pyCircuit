@@ -36,15 +36,8 @@ constexpr std::size_t loop_word_count(std::size_t lanes) {
 // bookkeeping and commit signatures, so this base is deliberately tiny.
 class BaseLoop {
 public:
-  // Caller-supplied clock level: true exactly on a rising edge.
-  bool rise(bool clkNow) {
-    const bool isRise = !clkPrev_ && clkNow;
-    clkPrev_ = clkNow;
-    return isRise;
-  }
-
-protected:
-  bool clkPrev_ = false;
+  // The caller invokes the entries at a rising edge of the loop's clock.
+  static bool rise(bool) { return true; }
 };
 
 // RegLoop: lanes of different widths share one loop, so the
@@ -206,7 +199,6 @@ public:
   // Tick-fuse single-phase update: consumed (and cleared) by the wake walk
   // (FusedLaneWake/FlatLaneWake::apply) — see commit().
   std::vector<std::uint64_t> &direct_commit() {
-    clkPrev_ = true;
     // One control read per loop; a disabled edge skips the whole lane walk
     // (qNext keeps its last value, exactly as a per-lane `continue` would).
     const bool r = rst_->toBool();
@@ -234,7 +226,6 @@ public:
   // (lane_write_data), which this walk writes directly.
   std::vector<std::uint64_t> &direct_commit_marked(const std::uint64_t *marks,
                                                    std::size_t words) {
-    clkPrev_ = true;
     const bool r = rst_->toBool();
     if (__builtin_expect(r | en_->toBool(), 1)) {
       if (__builtin_expect(oneWord_, 1)) {
@@ -352,7 +343,6 @@ public:
     }
     const bool r = rst_->toBool();
     const bool go = r | en_->toBool();
-    clkPrev_ = true;
     if (go) {
       // A stale loop or a reset selects every lane; otherwise the
       // always-marked lanes join the marks set since the last visit.
@@ -406,7 +396,6 @@ public:
     const bool go = r | en_->toBool();
     const bool fanout = marks0_ != nullptr;
     const std::uint64_t marked = fanout ? *marks0_ : 0;
-    clkPrev_ = true;
     if (go) {
       // No comb fanout commits on every enabled edge; otherwise the lane is
       // selected by a stale loop (its last visit found it disabled), by an

@@ -1,5 +1,4 @@
-// Eval-gate driver: the gated model must track a software model, including
-// across idle eval() calls that change no input.
+// Eval-gate driver: the gated model must track a software model.
 #include MODEL_HEADER
 
 #include <cassert>
@@ -19,24 +18,11 @@ std::uint8_t chain(std::uint8_t a, std::uint8_t b) {
 
 int main() {
   pyc::gen::eval_gate_model dut;
-  dut.clk = pyc::cpp::Wire<1>(0);
   dut.rst = pyc::cpp::Wire<1>(1);
   dut.a = pyc::cpp::Wire<8>(0);
   dut.b = pyc::cpp::Wire<8>(0);
-  dut.eval();
 
-  auto step = [&]() {
-    dut.clk = pyc::cpp::Wire<1>(1);
-    dut.eval();
-    dut.tick_sample();
-    dut.tick_commit();
-    dut.eval();
-    dut.clk = pyc::cpp::Wire<1>(0);
-    dut.eval();
-    dut.tick_sample();
-    dut.tick_commit();
-    dut.eval();
-  };
+  auto step = [&]() { dut.step(); };
   // state takes chain(a, b) at the edge and sum = state + chain(a, b).
   auto expect = [&](std::uint8_t next) {
     assert(dut.state.value() == next);
@@ -46,7 +32,6 @@ int main() {
   for (int i = 0; i < 4; ++i)
     step();
   dut.rst = pyc::cpp::Wire<1>(0);
-  dut.eval();
 
   for (int i = 0; i < 2000; ++i) {
     const auto a = static_cast<std::uint8_t>(i * 37 + 11);
@@ -54,11 +39,6 @@ int main() {
     dut.a = pyc::cpp::Wire<8>(a);
     dut.b = pyc::cpp::Wire<8>(b);
     step();
-    for (int j = i % 97 == 0 ? 3 : 0; j >= 0; --j) {
-      // Idle eval() calls change no input and must keep the outputs.
-      if (j > 0)
-        dut.eval();
-      expect(chain(a, b));
-    }
+    expect(chain(a, b));
   }
 }

@@ -202,39 +202,33 @@ int main() {
       loop.set_fused_commit(&marks, nullptr, 0u, nullptr, nullptr, 1u, 0x0ull,
                             &pending, 1ull);
     bool *flag = probe ? loop.lane_pending(0) : nullptr;
-    bool prev = false, visited = false, rstSeen = false, enSeen = true;
+    bool visited = false, rstSeen = false, enSeen = true;
     Wire<128> dAtVisit{5};
     for (unsigned c = 0; c < 4000; ++c) {
-      const bool now = (c % 5) != 2;
-      clk = Wire<1>{now ? 1u : 0u};
       rst = Wire<1>{(c % 23) == 5 ? 1u : 0u};
       en = Wire<1>{(c % 7) == 3 ? 0u : 1u};
       if (rng() % 2 == 0)
         d = Wire<128>{rng()};
       comb = Comb{};
-      const bool rise = now && !prev;
-      prev = now;
+      const bool dArms = d != dAtVisit;
+      const bool ctlArms =
+          rst.toBool() || rstSeen || (en.toBool() != enSeen);
+      if (!visited || always || ctlArms || dArms || (pending & 1ull)) {
+        rstSeen = rst.toBool();
+        enSeen = en.toBool();
+        marks = (fanout && !always && dArms) ? 1ull : 0ull;
+        pending = 0;
+        loop.fused_commit(comb);
+        check(pending == ((probe && fanout) ? 1ull : 0ull),
+              "one-lane visit leaves the visit bit as the contract says");
+        if (probe)
+          check(*flag == (rst.toBool() | en.toBool()),
+                "one-lane visit keeps the bound flag current");
+        dAtVisit = d;
+        visited = true;
+      }
       ref.tick_sample();
       const bool changed = ref.tick_commit();
-      if (rise) {
-        const bool dArms = d != dAtVisit;
-        const bool ctlArms =
-            rst.toBool() || rstSeen || (en.toBool() != enSeen);
-        if (!visited || always || ctlArms || dArms || (pending & 1ull)) {
-          rstSeen = rst.toBool();
-          enSeen = en.toBool();
-          marks = (fanout && !always && dArms) ? 1ull : 0ull;
-          pending = 0;
-          loop.fused_commit(comb);
-          check(pending == ((probe && fanout) ? 1ull : 0ull),
-                "one-lane visit leaves the visit bit as the contract says");
-          if (probe)
-            check(*flag == (rst.toBool() | en.toBool()),
-                  "one-lane visit keeps the bound flag current");
-          dAtVisit = d;
-          visited = true;
-        }
-      }
       check(!(q != qRef), "one-lane fused loop tracks the per-object register");
       Comb expected;
       if (fanout && changed)
@@ -303,10 +297,8 @@ int main() {
     if (probe)
       for (unsigned k = 0; k < 3; ++k)
         flags[k] = loop.lane_pending(k * 61u);
-    bool prev = false, visited = false, stale = true, rstSeen = false,
-         enSeen = true;
+    bool visited = false, stale = true, rstSeen = false, enSeen = true;
     for (unsigned c = 0; c < 6000; ++c) {
-      const bool now = (c % 5) != 2;
       rst = Wire<1>{(c % 23) == 5 ? 1u : 0u};
       en = Wire<1>{(c % 7) == 3 ? 0u : 1u};
       // Publish points: a lane whose next value moved since the last visit
@@ -332,10 +324,6 @@ int main() {
       if (armed)
         pending = 1ull;
       comb = Comb{};
-      const bool rise = now && !prev;
-      prev = now;
-      if (!rise)
-        continue;
       const bool go = rst.toBool() | en.toBool();
       if (visited && !(always || rst.toBool() || rstSeen ||
                        (en.toBool() != enSeen) || (pending & 1ull)))
