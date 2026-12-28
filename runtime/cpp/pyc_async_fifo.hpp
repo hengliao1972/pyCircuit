@@ -72,21 +72,8 @@ public:
   }
 
   void tick_sample() {
-    pendingIn_ = false;
-    pendingOut_ = false;
-
-    bool inClkNow = in_clk.toBool();
-    bool inPosedge = (!inClkPrev_) && inClkNow;
-    inClkPrev_ = inClkNow;
-
-    bool outClkNow = out_clk.toBool();
-    bool outPosedge = (!outClkPrev_) && outClkNow;
-    outClkPrev_ = outClkNow;
-
-    if (inPosedge)
-      tick_compute_in();
-    if (outPosedge)
-      tick_compute_out();
+    tick_compute_in();
+    tick_compute_out();
   }
 
   // Commits both clock domains and identifies each externally visible change.
@@ -144,8 +131,6 @@ private:
     out_valid_r_ = false;
     out_data_r_ = Wire<Width>(0);
 
-    inClkPrev_ = false;
-    outClkPrev_ = false;
     evalValid_ = false;
     lastEvalWfull_ = false;
     lastEvalOutValid_ = false;
@@ -292,7 +277,6 @@ private:
   bool wfull_ = false;
   ptr_t rptr_gray_w1_ = 0;
   ptr_t rptr_gray_w2_ = 0;
-  bool inClkPrev_ = false;
 
   // Read domain state.
   ptr_t rptr_bin_ = 0;
@@ -301,7 +285,6 @@ private:
   ptr_t wptr_gray_r2_ = 0;
   bool out_valid_r_ = false;
   Wire<Width> out_data_r_{};
-  bool outClkPrev_ = false;
   bool evalValid_ = false;
   bool lastEvalWfull_ = false;
   bool lastEvalOutValid_ = false;

@@ -1,7 +1,4 @@
 #!/usr/bin/env bash
-# Unconditional child-instance tick dispatch: child instances drop the per-input
-# shadow polls while local primitives (regs/fifos/mems/cdc) keep them. Repeated
-# ticks at the same clock level must not advance any state.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../../.." && pwd)"
@@ -74,17 +71,18 @@ if [[ "${out}" != "${want}" ]]; then
   exit 1
 fi
 
-# Local FIFO dispatch keeps its input poll: a repeated tick at the same clock
-# level must not advance fifo_loopback.
 python3 -m pycircuit.cli emit "${FIFO_DESIGN}" -o "${OUT}/fifo_loopback.pyc"
 "${PYCC}" "${OUT}/fifo_loopback.pyc" --emit=cpp \
   -o "${OUT}/fifo_loopback.cpp"
-grep -q '_tick_input_' "${OUT}/fifo_loopback.cpp"
+if grep -q '_tick_input_' "${OUT}/fifo_loopback.cpp"; then
+  echo "fail: FIFO tick is still gated by an input poll" >&2
+  exit 1
+fi
 
 "${CXX}" "${CC_FLAGS[@]}" -I"${OUT}" -I"${INC}" "${FIFO_DRIVER}" -o "${OUT}/run_fifo"
 fifo_out="$("${OUT}/run_fifo")"
-if [[ "${fifo_out}" != "fifo_count=1 after_repeat=1" ]]; then
-  echo "fail: FIFO repeated tick advanced state: ${fifo_out}" >&2
+if [[ "${fifo_out}" != "push=1,2,2 pop=1,0" ]]; then
+  echo "fail: FIFO did not advance with constant inputs: ${fifo_out}" >&2
   exit 1
 fi
 

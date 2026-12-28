@@ -76,7 +76,7 @@ See [cpp_device_pch.md](cpp_device_pch.md).
 
 ### Branchless change polls
 
-Comb boundary-input polls and tick-input polls emit one OR-reduction condition
+Comb boundary-input polls emit one OR-reduction condition
 over the dirty bit and every snapshot; only a change updates the snapshots and
 enters the body. Forwarding wires/aliases are dirty-driven because the driver's
 schedule fanout already wakes their consumers. Instance output publishes and

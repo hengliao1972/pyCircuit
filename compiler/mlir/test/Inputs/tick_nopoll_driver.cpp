@@ -7,25 +7,8 @@ namespace {
 
 using Dut = pyc::gen::tick_nopoll_instance;
 
-void posedge(Dut &dut) {
-  dut.eval();
-  dut.clock = pyc::cpp::Wire<1>(1);
-  dut.tick_sample();
-  dut.tick_commit();
-  dut.eval();
-}
-
-void negedge(Dut &dut) {
-  dut.clock = pyc::cpp::Wire<1>(0);
-  dut.tick_sample();
-  dut.tick_commit();
-  dut.eval();
-}
-
 }  // namespace
 
-// Drives the two-phase clock protocol over two clocked child instances and one
-// combinational child instance. Prints the cycle count plus an output checksum.
 int main() {
   Dut dut;
   constexpr unsigned kCycles = 64;
@@ -40,15 +23,9 @@ int main() {
   dut.d = pyc::cpp::Wire<8>(0x5A);
   dut.mask = pyc::cpp::Wire<8>(0x0F);
   for (unsigned i = 0; i < 4; ++i) {
-    posedge(dut);
+    dut.step();
     if (dut.q.word(0) != kInit) {
       std::printf("RESET_HOLD cycle=%u q=%llu expected=%u\n", i,
-                  static_cast<unsigned long long>(dut.q.word(0)), kInit);
-      return 1;
-    }
-    negedge(dut);
-    if (dut.q.word(0) != kInit) {
-      std::printf("RESET_HOLD_NEG cycle=%u q=%llu expected=%u\n", i,
                   static_cast<unsigned long long>(dut.q.word(0)), kInit);
       return 1;
     }
@@ -59,8 +36,7 @@ int main() {
     const unsigned d = (i * 7u + 3u) & 0xffu;
     d_hist[i] = d;
     dut.d = pyc::cpp::Wire<8>(d);
-    posedge(dut);
-    negedge(dut);
+    dut.step();
     q_hist[i] = static_cast<unsigned>(dut.q.word(0));
     if (dut.q0.word(0) != d) {
       std::printf("FIRST_EDGE cycle=%u q0=%llu d=%u\n", i,
@@ -86,23 +62,6 @@ int main() {
       std::printf("MISMATCH cycle=%u q=%u d[i-1]=%u\n", i, q_hist[i], d_hist[i - 1]);
       return 1;
     }
-  }
-
-  // Extra tick_sample() calls at the same clock level must not advance any
-  // child state: the clocked children see no edge, the comb child is stateless.
-  const unsigned q_before = static_cast<unsigned>(dut.q.word(0));
-  const unsigned comb_before = static_cast<unsigned>(dut.comb_out.word(0));
-  dut.tick_sample();
-  dut.tick_commit();
-  dut.eval();
-  if (static_cast<unsigned>(dut.q.word(0)) != q_before ||
-      static_cast<unsigned>(dut.comb_out.word(0)) != comb_before) {
-    std::printf("NOEDGE_REPEAT q=%llu->%llu comb=%llu->%llu\n",
-                static_cast<unsigned long long>(q_before),
-                static_cast<unsigned long long>(dut.q.word(0)),
-                static_cast<unsigned long long>(comb_before),
-                static_cast<unsigned long long>(dut.comb_out.word(0)));
-    return 1;
   }
 
   if (checksum == 0) {
