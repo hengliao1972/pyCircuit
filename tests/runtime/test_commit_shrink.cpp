@@ -94,10 +94,9 @@ int runGroup(const char *name, unsigned lanes, RegLoop &loop, Wire<1> &clk,
         if (go) {
           const auto *q =
               reinterpret_cast<const Wire<W> *>(loop.lane_write_data(i));
-          const std::uint64_t *src =
-              rst.toBool() ? l[i].init.data() : l[i].d.data();
+          const Wire<W> &src = rst.toBool() ? l[i].init : l[i].d;
           for (unsigned w = 0; w < words; ++w)
-            if (q->data()[w] != src[w]) {
+            if (q->word(w) != src.word(w)) {
               std::fprintf(stderr, "%s: write data mismatch cycle %u lane %u\n",
                            name, c, i);
               return 1;
