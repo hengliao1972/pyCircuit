@@ -37,9 +37,9 @@ static_assert(std::is_same_v<decltype(std::declval<pycReg<8> &>().tick_sample())
 static_assert(std::is_same_v<decltype(std::declval<pycFifo<8, 2> &>().tick_sample()), void>);
 
 void checkReg() {
-  Wire<1> clk(0), rst(0), en(1);
+  Wire<1> clk(0), rst(0);
   Wire<8> d(0x12), init(0x7), q(0);
-  pycReg<8> reg(clk, rst, en, d, init, q);
+  pycReg<8> reg(clk, rst, d, init, q);
 
   
   reg.tick_sample();
@@ -110,10 +110,10 @@ void checkCdc() {
 // Single-phase eval() must produce exactly the state and change mask of the
 // two-call fallback, so the emitter can pick per component from static analysis.
 void checkEvalEquivalence() {
-  Wire<1> clk(0), rst(0), en(1);
+  Wire<1> clk(0), rst(0);
   Wire<8> d(0x33), init(0), qA(0), qB(0);
-  pycReg<8> a(clk, rst, en, d, init, qA);
-  pycReg<8> b(clk, rst, en, d, init, qB);
+  pycReg<8> a(clk, rst, d, init, qA);
+  pycReg<8> b(clk, rst, d, init, qB);
 
   
   const mask_t mEval = a.eval();

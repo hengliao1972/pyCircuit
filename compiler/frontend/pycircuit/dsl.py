@@ -107,6 +107,8 @@ class Module:
         self._lanes: dict[str, LaneInfo] = {}
         # Packed (concatenated) refs for vector results, computed once on emit.
         self._packed_result_refs_cache: list[str] | None = None
+        self._true_refs: set[str] = set()
+        self._reg_holds: list[tuple[str, str, str, str, Data]] = []
 
     def _set_func_attr_impl(self, key: str, value_literal: str) -> None:
         if self._finalized:
@@ -210,6 +212,8 @@ class Module:
                 imm = int(v) & ((1 << int(width)) - 1)
                 tmp = self._get_next_temp_var()
                 self._emit(f"{tmp} = pyc.constant {imm} : {ty}")
+                if width == 1 and imm == 1:
+                    self._true_refs.add(tmp)
                 return Signal(ref=tmp, ty=ty)
             if isinstance(v, list):
                 if not v:
@@ -912,21 +916,40 @@ class Module:
         if lanes is not None:
             init_lanes = self.lanes_of(init)
             assert init_lanes is not None
-            refs: list[str] = []
-            for i in range(lane_count(lanes.shape)):
-                tmp = self._get_next_temp_var()
-                self._emit(
-                    f"{tmp} = pyc.reg {clk.ref}, {rst.ref}, {en.ref}, {lanes.refs[i]}, "
-                    f"{init_lanes.refs[i]}{attr_dict} : {lanes.leaf}"
-                )
-                refs.append(tmp)
+            refs = [
+                self._emit_reg(clk, rst, en, lanes.refs[i], init_lanes.refs[i], lanes.leaf, attr_dict)
+                for i in range(lane_count(lanes.shape))
+            ]
             return self.mk_vec(lanes.shape, lanes.leaf, refs)
-        tmp = self._get_next_temp_var()
-        self._emit(
-            f"{tmp} = pyc.reg {clk.ref}, {rst.ref}, {en.ref}, {next_.ref}, "
-            f"{init.ref}{attr_dict} : {next_.ty}"
-        )
-        return Signal(ref=tmp, ty=next_.ty)
+        q_ref = self._emit_reg(clk, rst, en, next_.ref, init.ref, next_.ty, attr_dict)
+        return Signal(ref=q_ref, ty=next_.ty)
+
+    def _emit_reg(
+        self,
+        clk: Signal,
+        rst: Signal,
+        en: Signal,
+        next_ref: str,
+        init_ref: str,
+        ty: Data,
+        attr_dict: str,
+    ) -> str:
+        d_ref = next_ref
+        if en.ref not in self._true_refs:
+            d_ref = self._get_next_temp_var()
+            self._emit(f"{d_ref} = pyc.wire : {ty}")
+        q_ref = self._get_next_temp_var()
+        self._emit(f"{q_ref} = pyc.reg {clk.ref}, {rst.ref}, {d_ref}, {init_ref}{attr_dict} : {ty}")
+        if d_ref != next_ref:
+            self._reg_holds.append((d_ref, en.ref, next_ref, q_ref, ty))
+        return q_ref
+
+    def _emit_reg_holds(self) -> None:
+        for d_ref, en_ref, next_ref, q_ref, ty in self._reg_holds:
+            mux = self._get_next_temp_var()
+            self._emit(f"{mux} = pyc.mux {en_ref}, {next_ref}, {q_ref} : i1, {ty}, {ty} -> {ty}")
+            self._emit(f"pyc.assign {d_ref}, {mux} : {ty}")
+        self._reg_holds.clear()
 
     def fifo(
         self,
@@ -1361,6 +1384,7 @@ class Module:
                 fn()
             # After user/queue finalizers so late assigns can still be folded.
             self._after_finalizers()
+            self._emit_reg_holds()
 
         arg_sig = ", ".join(f"{sig.ref}: {port_mlir_type(sig.ty)}" for _, sig in self._args)
         res_types = [port_mlir_type(v.ty) for _, v in self._results]

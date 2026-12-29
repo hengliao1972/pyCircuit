@@ -41,7 +41,9 @@ int main() {
   Wire<1> clk{0}, rst{0}, en{1};
 
   std::vector<Wire<8>> rd(kRegLanes), rinit(kRegLanes), rqRef(kRegLanes),
-      rqLoop(kRegLanes), rqFused(kRegLanes), rqPlain(kRegLanes);
+      rqLoop(kRegLanes), rqFused(kRegLanes), rqPlain(kRegLanes),
+      rdEff(kRegLanes), rdLoop(kRegLanes), rdFused(kRegLanes),
+      rdPlain(kRegLanes);
   std::vector<pycReg<8>> regRef;
   regRef.reserve(kRegLanes);
   RegLoop regLoop, fusedLoop;  // fusedLoop: tick-fuse single-phase lanes
@@ -49,12 +51,12 @@ int main() {
   for (unsigned i = 0; i < kRegLanes; ++i) {
     rd[i] = Wire<8>{i * 7 + 3};
     rinit[i] = Wire<8>{i + 1};
-    regRef.emplace_back(clk, rst, en, rd[i], rinit[i], rqRef[i]);
-    regLoop.add_lanes({{rqLoop[i].data(), rd[i].data(), &rst, &en,
+    regRef.emplace_back(clk, rst, rdEff[i], rinit[i], rqRef[i]);
+    regLoop.add_lanes({{rqLoop[i].data(), rdLoop[i].data(), &rst,
                           rinit[i].data(), 1u}});
-    fusedLoop.add_lanes({{rqFused[i].data(), rd[i].data(), &rst, &en,
+    fusedLoop.add_lanes({{rqFused[i].data(), rdFused[i].data(), &rst,
                            rinit[i].data(), 1u}});
-    plainLoop.add_lanes({{rqPlain[i].data(), rd[i].data(), &rst, &en,
+    plainLoop.add_lanes({{rqPlain[i].data(), rdPlain[i].data(), &rst,
                            rinit[i].data(), 1u}});
   }
 
@@ -65,8 +67,8 @@ int main() {
   DelayLoop delayLoop;
   for (unsigned i = 0; i < kDelayLanes; ++i) {
     dd[i] = Wire<8>{i * 3 + 1};
-    delayRef.emplace_back(clk, rst, en, dd[i], dinit[i], dqRef[i]);
-    delayLoop.add_lanes({{dqLoop[i].data(), dd[i].data(), &rst, &en,
+    delayRef.emplace_back(clk, rst, dd[i], dinit[i], dqRef[i]);
+    delayLoop.add_lanes({{dqLoop[i].data(), dd[i].data(), &rst,
                           dinit[i].data(), 4u, 1u}});
   }
 
@@ -86,6 +88,12 @@ int main() {
       if (rng() % 3 == 0) rd[i] = Wire<8>{rng() & 0xFFu};
     for (unsigned i = 0; i < kDelayLanes; ++i)
       if (rng() % 3 == 0) dd[i] = Wire<8>{rng() & 0xFFu};
+    for (unsigned i = 0; i < kRegLanes; ++i) {
+      rdEff[i] = en.toBool() ? rd[i] : rqRef[i];
+      rdLoop[i] = en.toBool() ? rd[i] : rqLoop[i];
+      rdFused[i] = en.toBool() ? rd[i] : rqFused[i];
+      rdPlain[i] = en.toBool() ? rd[i] : rqPlain[i];
+    }
 
     if (c == kCycles / 2)
       for (unsigned i = 0; i < kRegLanes; ++i) plainLoop.lane_pending(i);
@@ -107,11 +115,10 @@ int main() {
     const auto &regDirty = regLoop.commit();
     const auto &plainDirty = plainLoop.commit();
     const auto delayRes = delayLoop.commit();
-    const bool wrote = rst.toBool() | en.toBool();
     for (unsigned i = 0; i < kRegLanes; ++i) {
-      if (*regLoop.lane_pending(i) != wrote ||
-          *fusedLoop.lane_pending(i) != wrote ||
-          (c >= kCycles / 2 && *plainLoop.lane_pending(i) != wrote)) {
+      if (!*regLoop.lane_pending(i) || !*fusedLoop.lane_pending(i) ||
+          (c >= kCycles / 2 && !*plainLoop.lane_pending(i)) ||
+          !regRef[i].pending) {
         std::fprintf(stderr, "PENDING LOST AFTER COMMIT cycle %u lane %u\n",
                      c, i);
         return 1;

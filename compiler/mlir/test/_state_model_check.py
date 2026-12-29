@@ -42,8 +42,9 @@ def emit(
     return json.loads(Path(f"{output}.stats.json").read_text(encoding="utf-8"))
 
 
-def compile_cpp(cxx: str, header: Path, binary: Path, driver: Path) -> None:
+def compile_cpp(cxx: str, header: Path, binary: Path, driver: Path,
+                *extra: str) -> None:
     run([
         cxx, "-std=c++17", "-O2", f"-I{ROOT / 'runtime'}",
-        f'-DMODEL_HEADER="{header}"', str(driver), "-o", str(binary),
+        f'-DMODEL_HEADER="{header}"', *extra, str(driver), "-o", str(binary),
     ])

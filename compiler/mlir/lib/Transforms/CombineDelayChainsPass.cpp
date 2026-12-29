@@ -104,7 +104,6 @@ static void combineStateChains(func::FuncOp function) {
     OpBuilder builder(head);
     auto delay = builder.create<pyc::DelayLineOp>(
         tail.getLoc(), tail.getQ().getType(), head.getClk(), head.getRst(),
-        head.getEn(),
         stripStateAliases(head.getNext()),
         head.getInit(), builder.getI64IntegerAttr(depth));
     if (allGenerated)

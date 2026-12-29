@@ -35,6 +35,12 @@ trap 'rm -rf "${TMP_DIR}"' EXIT
 "${FILECHECK_BIN}" "${TEST}/merge_reg_copies.mlir" \
   --input-file="${TMP_DIR}/merged.mlir"
 
+"${PYC_OPT}" "${TEST}/pack_i1_hold.mlir" \
+  --pass-pipeline='builtin.module(func.func(pyc-pack-i1-regs))' \
+  -o "${TMP_DIR}/packed.mlir"
+[[ "$(grep -cE '= pyc\.reg .* : i2$' "${TMP_DIR}/packed.mlir")" -eq 2 ]]
+[[ "$(grep -cE '= pyc\.mux .* : i1, i2, i2 -> i2$' "${TMP_DIR}/packed.mlir")" -eq 2 ]]
+
 "${PYCC}" "${TEST}/merge_reg_copies_model.mlir" --emit=cpp \
   -o "${TMP_DIR}/model.hpp"
 "${CXX}" -std=c++17 -O2 -I"${ROOT}/runtime" \

@@ -407,8 +407,8 @@ result = sig_a + sig_b
 生成的 MLIR：
 
 ```mlir
-%a_d1 = pyc.reg %clk, %rst, %en, %a,    %init : i8
-%a_d2 = pyc.reg %clk, %rst, %en, %a_d1, %init : i8
+%a_d1 = pyc.reg %clk, %rst, %a,    %init : i8
+%a_d2 = pyc.reg %clk, %rst, %a_d1, %init : i8
 %r    = pyc.add %a_d2, %b : i8
 ```
 
@@ -668,7 +668,7 @@ pycircuit sidecar verify FILE
 
 | 前端 | MLIR op |
 |------|---------|
-| `domain.signal()` + `<<=` / 自动平衡 DFF | `pyc.reg %clk, %rst, %en, %next, %init` |
+| `domain.signal()` + `<<=` / 自动平衡 DFF | `pyc.reg %clk, %rst, %next, %init` |
 | 可赋值 wire | `pyc.wire` + `pyc.assign` |
 | `domain.call()`（层次化） | `pyc.instance`（attr `callee`） |
 | FIFO / mem / CDC | `pyc.fifo / async_mem_nm / async_mem / sync_mem / sync_mem_dp / async_fifo / cdc_sync` |

@@ -4,7 +4,7 @@ module {
     %en = pyc.constant 1 : i1
     %init = pyc.constant 0 : i8
     // expected-error@+1 {{attribute 'depth' failed to satisfy constraint}}
-    %q = pyc.delay_line %clk, %rst, %en, %in, %init {depth = 256 : i64} : i8
+    %q = pyc.delay_line %clk, %rst, %in, %init {depth = 256 : i64} : i8
     func.return %q : i8
   }
 }

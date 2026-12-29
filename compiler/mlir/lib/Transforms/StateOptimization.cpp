@@ -3,6 +3,7 @@
 #include "mlir/IR/BuiltinAttributes.h"
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/Hashing.h"
+#include "llvm/ADT/SmallPtrSet.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/ADT/StringRef.h"
 #include "llvm/Support/MemoryBuffer.h"
@@ -165,6 +166,45 @@ Value stripStateAliases(Value value) {
   return value;
 }
 
+Value resolveStateWire(Value value) {
+  llvm::SmallPtrSet<Operation *, 8> seen;
+  while (value) {
+    Operation *def = value.getDefiningOp();
+    if (!def || !seen.insert(def).second)
+      return value;
+    if (auto alias = dyn_cast<pyc::AliasOp>(def)) {
+      value = alias.getIn();
+      continue;
+    }
+    if (!isa<pyc::WireOp>(def))
+      return value;
+    Value src;
+    unsigned drivers = 0;
+    for (Operation *user : value.getUsers()) {
+      auto assign = dyn_cast<pyc::AssignOp>(user);
+      if (!assign || assign.getDst() != value)
+        continue;
+      src = assign.getSrc();
+      ++drivers;
+    }
+    if (drivers != 1)
+      return value;
+    value = src;
+  }
+  return value;
+}
+
+std::optional<HoldMux> matchHoldMux(pyc::RegOp reg) {
+  auto mux = resolveStateWire(reg.getNext()).getDefiningOp<pyc::MuxOp>();
+  if (!mux)
+    return std::nullopt;
+  const bool holdOnFalse = resolveStateWire(mux.getB()) == reg.getQ();
+  const bool holdOnTrue = resolveStateWire(mux.getA()) == reg.getQ();
+  if (holdOnFalse == holdOnTrue)
+    return std::nullopt;
+  return HoldMux{mux, holdOnTrue};
+}
+
 bool equivalentStateValue(Value lhs, Value rhs) {
   lhs = stripStateAliases(lhs);
   rhs = stripStateAliases(rhs);
@@ -194,7 +234,6 @@ matchStateChainPredecessor(pyc::RegOp consumer, pyc::RegOp keyReg) {
   if (predecessor.getQ().getType() != keyReg.getQ().getType() ||
       !equivalentStateValue(predecessor.getClk(), keyReg.getClk()) ||
       !equivalentStateValue(predecessor.getRst(), keyReg.getRst()) ||
-      !equivalentStateValue(predecessor.getEn(), keyReg.getEn()) ||
       !equivalentStateValue(predecessor.getInit(), keyReg.getInit()))
     return std::nullopt;
 
@@ -226,7 +265,6 @@ bool equivalentDelayLineState(pyc::DelayLineOp lhs, pyc::DelayLineOp rhs) {
          lhs.getQ().getType() == rhs.getQ().getType() &&
          equivalentStateValue(lhs.getClk(), rhs.getClk()) &&
          equivalentStateValue(lhs.getRst(), rhs.getRst()) &&
-         equivalentStateValue(lhs.getEn(), rhs.getEn()) &&
          equivalentStateValue(lhs.getNext(), rhs.getNext()) &&
          equivalentStateValue(lhs.getInit(), rhs.getInit());
 }
@@ -237,7 +275,7 @@ std::size_t delayLineStateHash(pyc::DelayLineOp delay) {
       opaqueHash(delay.getQ().getType().getAsOpaquePointer()),
       depth.value_or(0),
       semanticValueHash(delay.getClk()), semanticValueHash(delay.getRst()),
-      semanticValueHash(delay.getEn()), semanticValueHash(delay.getNext()),
+      semanticValueHash(delay.getNext()),
       semanticValueHash(delay.getInit())));
 }
 

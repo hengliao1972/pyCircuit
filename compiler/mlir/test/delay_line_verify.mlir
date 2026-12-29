@@ -4,7 +4,7 @@ module {
   func.func @delay_line_valid(%clk: !pyc.clock, %rst: !pyc.reset, %in: i8) -> i8 {
     %en = pyc.constant 1 : i1
     %init = pyc.constant 0 : i8
-    %q = pyc.delay_line %clk, %rst, %en, %in, %init {depth = 4 : i64} : i8
+    %q = pyc.delay_line %clk, %rst, %in, %init {depth = 4 : i64} : i8
     func.return %q : i8
   }
 
@@ -13,7 +13,7 @@ module {
     %en = pyc.constant 1 : i1
     %init = pyc.constant 0 : i8
     // expected-error@+1 {{'pyc.delay_line' op depth must be > 1}}
-    %q = pyc.delay_line %clk, %rst, %en, %in, %init {depth = 1 : i64} : i8
+    %q = pyc.delay_line %clk, %rst, %in, %init {depth = 1 : i64} : i8
     func.return %q : i8
   }
 
@@ -22,7 +22,7 @@ module {
   func.func @depth_upper_bound(%clk: !pyc.clock, %rst: !pyc.reset, %in: i8) -> i8 {
     %en = pyc.constant 1 : i1
     %init = pyc.constant 0 : i8
-    %q = pyc.delay_line %clk, %rst, %en, %in, %init {depth = 255 : i64} : i8
+    %q = pyc.delay_line %clk, %rst, %in, %init {depth = 255 : i64} : i8
     func.return %q : i8
   }
 }

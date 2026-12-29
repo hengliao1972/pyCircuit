@@ -14,10 +14,19 @@ module attributes {pyc.top = @state_wire_control,
     %one1 = pyc.constant 1 : i1
     %zero8 = pyc.constant 0 : i8
     %w = pyc.wire : i1
-    %anchor = pyc.reg %clk, %rst, %en, %one1, %one1 : i1
-    %qb = pyc.reg %clk, %rst, %w, %din, %zero8 : i8
-    %qa = pyc.reg %clk, %rst, %en, %in, %zero1 : i1
+    %anchor_d = pyc.wire : i1
+    %anchor = pyc.reg %clk, %rst, %anchor_d, %one1 : i1
+    %qb_d = pyc.wire : i8
+    %qb = pyc.reg %clk, %rst, %qb_d, %zero8 : i8
+    %qa_d = pyc.wire : i1
+    %qa = pyc.reg %clk, %rst, %qa_d, %zero1 : i1
     pyc.assign %w, %qa : i1
+    %anchor_h = pyc.mux %en, %one1, %anchor : i1, i1, i1 -> i1
+    pyc.assign %anchor_d, %anchor_h : i1
+    %qb_h = pyc.mux %w, %din, %qb : i1, i8, i8 -> i8
+    pyc.assign %qb_d, %qb_h : i8
+    %qa_h = pyc.mux %en, %in, %qa : i1, i1, i1 -> i1
+    pyc.assign %qa_d, %qa_h : i1
     func.return %anchor, %qa, %qb : i1, i1, i8
   }
 }

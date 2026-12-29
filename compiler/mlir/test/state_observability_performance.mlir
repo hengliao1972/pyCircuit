@@ -14,7 +14,7 @@ module {
       %clk: !pyc.clock, %rst: !pyc.reset, %in: i8) {
     %en = pyc.constant 1 : i1
     %init = pyc.constant 0 : i8
-    %q = pyc.reg %clk, %rst, %en, %in, %init
+    %q = pyc.reg %clk, %rst, %in, %init
         {pyc.debug_keep = true, pyc.observable = true} : i8
     %tap = pyc.alias %q
         {pyc.name = "debug_tap", pyc.probe.internal = true} : i8
@@ -25,7 +25,7 @@ module {
       %clk: !pyc.clock, %rst: !pyc.reset, %in: i8) -> i8 {
     %en = pyc.constant 1 : i1
     %init = pyc.constant 0 : i8
-    %q = pyc.reg %clk, %rst, %en, %in, %init
+    %q = pyc.reg %clk, %rst, %in, %init
         {pyc.debug_keep = true, pyc.name = "functional_state"} : i8
     func.return %q : i8
   }

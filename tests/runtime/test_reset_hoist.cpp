@@ -41,7 +41,7 @@ bool bit(const std::vector<std::uint64_t> &map, unsigned i) {
 
 int main() {
   std::mt19937_64 rng(20261223);
-  Wire<1> clk{0}, rstA{0}, rstB{0}, enA{1}, enB{1};
+  Wire<1> clk{0}, rstA{0}, rstB{0};
 
   // Phased loops: two reset signals, bound write-intent probes.
   std::vector<Wire<8>> dPA(kPhasedA), initPA(kPhasedA), qPA(kPhasedA),
@@ -55,15 +55,15 @@ int main() {
   for (unsigned i = 0; i < kPhasedA; ++i) {
     dPA[i] = Wire<8>{static_cast<std::uint8_t>(i * 7 + 3)};
     initPA[i] = Wire<8>{static_cast<std::uint8_t>(i + 1)};
-    refPA.emplace_back(clk, rstA, enA, dPA[i], initPA[i], qRefPA[i]);
-    loopPA.add_lanes({{qPA[i].data(), dPA[i].data(), &rstA, &enA,
+    refPA.emplace_back(clk, rstA, dPA[i], initPA[i], qRefPA[i]);
+    loopPA.add_lanes({{qPA[i].data(), dPA[i].data(), &rstA,
                        initPA[i].data(), 1u}});
   }
   for (unsigned i = 0; i < kPhasedB; ++i) {
     dPB[i] = Wire<8>{static_cast<std::uint8_t>(i * 5 + 9)};
     initPB[i] = Wire<8>{static_cast<std::uint8_t>(i + 2)};
-    refPB.emplace_back(clk, rstB, enB, dPB[i], initPB[i], qRefPB[i]);
-    loopPB.add_lanes({{qPB[i].data(), dPB[i].data(), &rstB, &enB,
+    refPB.emplace_back(clk, rstB, dPB[i], initPB[i], qRefPB[i]);
+    loopPB.add_lanes({{qPB[i].data(), dPB[i].data(), &rstB,
                        initPB[i].data(), 1u}});
   }
   bool *pPA0 = loopPA.lane_pending(0);
@@ -80,8 +80,8 @@ int main() {
   for (unsigned i = 0; i < kFusedA; ++i) {
     dFA[i] = Wire<8>{static_cast<std::uint8_t>(i * 3 + 1)};
     initFA[i] = Wire<8>{static_cast<std::uint8_t>(i + 4)};
-    refFA.emplace_back(clk, rstA, enA, dFA[i], initFA[i], qRefFA[i]);
-    fusedA.add_lanes({{qFA[i].data(), dFA[i].data(), &rstA, &enA,
+    refFA.emplace_back(clk, rstA, dFA[i], initFA[i], qRefFA[i]);
+    fusedA.add_lanes({{qFA[i].data(), dFA[i].data(), &rstA,
                        initFA[i].data(), 1u}});
   }
   std::vector<unsigned> offsA(kFusedA + 1);
@@ -102,9 +102,9 @@ int main() {
   Comb combA(2);
 
   Wire<8> dFB{0x5A}, initFB{0x33}, qFB{0}, qRefFB{0};
-  pycReg<8> refFB(clk, rstB, enB, dFB, initFB, qRefFB);
+  pycReg<8> refFB(clk, rstB, dFB, initFB, qRefFB);
   RegLoop fusedB;
-  fusedB.add_lanes({{qFB.data(), dFB.data(), &rstB, &enB, initFB.data(), 1u}});
+  fusedB.add_lanes({{qFB.data(), dFB.data(), &rstB, initFB.data(), 1u}});
   std::vector<unsigned> offsB = {0u, 1u};
   std::vector<std::pair<unsigned, std::uint64_t>> entriesB = {{0u, 0x10ull}};
   std::vector<std::uint64_t> marksB(1, 0);
@@ -122,8 +122,8 @@ int main() {
   for (unsigned i = 0; i < kNoFan; ++i) {
     dNF[i] = Wire<8>{static_cast<std::uint8_t>(i * 9 + 5)};
     initNF[i] = Wire<8>{static_cast<std::uint8_t>(i + 6)};
-    refNF.emplace_back(clk, rstA, enA, dNF[i], initNF[i], qRefNF[i]);
-    noFan.add_lanes({{qNF[i].data(), dNF[i].data(), &rstA, &enA,
+    refNF.emplace_back(clk, rstA, dNF[i], initNF[i], qRefNF[i]);
+    noFan.add_lanes({{qNF[i].data(), dNF[i].data(), &rstA,
                       initNF[i].data(), 1u}});
   }
   std::vector<std::uint64_t> marksNF(1, 0);
@@ -132,7 +132,7 @@ int main() {
                          0x0ull, &pendingNF, 0x4ull);
   bool *pNF1 = noFan.lane_pending(1);
 
-  // Delay loops sharing the same two reset/enable controls.
+  // Delay loops sharing the same two reset controls.
   std::vector<Wire<8>> dDA(kDelayA), initDA(kDelayA), qDA(kDelayA),
       qRefDA(kDelayA);
   std::vector<Wire<8>> dDB(kDelayB), initDB(kDelayB), qDB(kDelayB),
@@ -145,15 +145,15 @@ int main() {
   for (unsigned i = 0; i < kDelayA; ++i) {
     dDA[i] = Wire<8>{static_cast<std::uint8_t>(i * 11 + 1)};
     initDA[i] = Wire<8>{static_cast<std::uint8_t>(i + 3)};
-    refDA.emplace_back(clk, rstA, enA, dDA[i], initDA[i], qRefDA[i]);
-    delayA.add_lanes({{qDA[i].data(), dDA[i].data(), &rstA, &enA,
+    refDA.emplace_back(clk, rstA, dDA[i], initDA[i], qRefDA[i]);
+    delayA.add_lanes({{qDA[i].data(), dDA[i].data(), &rstA,
                        initDA[i].data(), 3u, 1u}});
   }
   for (unsigned i = 0; i < kDelayB; ++i) {
     dDB[i] = Wire<8>{static_cast<std::uint8_t>(i * 12 + 2)};
     initDB[i] = Wire<8>{static_cast<std::uint8_t>(i + 5)};
-    refDB.emplace_back(clk, rstB, enB, dDB[i], initDB[i], qRefDB[i]);
-    delayB.add_lanes({{qDB[i].data(), dDB[i].data(), &rstB, &enB,
+    refDB.emplace_back(clk, rstB, dDB[i], initDB[i], qRefDB[i]);
+    delayB.add_lanes({{qDB[i].data(), dDB[i].data(), &rstB,
                        initDB[i].data(), 4u, 1u}});
   }
   bool *pDA0 = delayA.lane_pending(0);
@@ -164,7 +164,7 @@ int main() {
   for (unsigned c = 0; c < kCycles; ++c) {
 
     // Both resets asserted together on some cycles, singly on others, held
-    // across multiple edges, and released with en low and high.
+    // across multiple edges, and released with the hold select low and high.
     const bool rA = (c < 2) || (c % 41 == 7) || (c % 41 == 8) ||
                      (c >= 500 && c < 520);
     const bool rB = (c < 3) || (c % 37 == 11) || (c >= 505 && c < 525);
@@ -172,8 +172,6 @@ int main() {
     const bool eB = (c % 11) != 5 && (c % 11) != 6;
     rstA = Wire<1>{rA ? 1u : 0u};
     rstB = Wire<1>{rB ? 1u : 0u};
-    enA = Wire<1>{eA ? 1u : 0u};
-    enB = Wire<1>{eB ? 1u : 0u};
     for (auto &w : dPA)
       if (rng() % 3 == 0)
         w = Wire<8>{static_cast<std::uint8_t>(rng() & 0xFFu)};
@@ -194,6 +192,26 @@ int main() {
     for (auto &w : dDB)
       if (rng() % 3 == 0)
         w = Wire<8>{static_cast<std::uint8_t>(rng() & 0xFFu)};
+    for (unsigned i = 0; i < kPhasedA; ++i)
+      if (!eA)
+        dPA[i] = Wire<8>{qPA[i].value()};
+    for (unsigned i = 0; i < kPhasedB; ++i)
+      if (!eB)
+        dPB[i] = Wire<8>{qPB[i].value()};
+    for (unsigned i = 0; i < kFusedA; ++i)
+      if (!eA)
+        dFA[i] = Wire<8>{qFA[i].value()};
+    if (!eB)
+      dFB = Wire<8>{qFB.value()};
+    for (unsigned i = 0; i < kNoFan; ++i)
+      if (!eA)
+        dNF[i] = Wire<8>{qNF[i].value()};
+    for (unsigned i = 0; i < kDelayA; ++i)
+      if (!eA)
+        dDA[i] = Wire<8>{qDA[i].value()};
+    for (unsigned i = 0; i < kDelayB; ++i)
+      if (!eB)
+        dDB[i] = Wire<8>{qDB[i].value()};
 
     // Per-object references sample the same edge levels.
     for (auto &r : refPA) r.tick_sample();
@@ -231,17 +249,15 @@ int main() {
     else noFan.fused_commit_fast(combA);
 
     // Write-intent flags at the post-sample observation point.
-    if (*pPA0 != (rA || eA) || *pPA69 != (rA || eA) ||
-        *pPB0 != (rB || eB)) {
+    if (!*pPA0 || !*pPA69 || !*pPB0) {
       std::fprintf(stderr, "phased pending mismatch cycle %u\n", c);
       return 1;
     }
-    if (*pFA0 != (rA || eA) || *pFA15 != (rA || eA) ||
-        *pFB0 != (rB || eB) || *pNF1 != (rA || eA)) {
+    if (!*pFA0 || !*pFA15 || !*pFB0 || !*pNF1) {
       std::fprintf(stderr, "fused pending mismatch cycle %u\n", c);
       return 1;
     }
-    if (*pDA0 != (rA || eA) || *pDB4 != (rB || eB)) {
+    if (!*pDA0 || !*pDB4) {
       std::fprintf(stderr, "delay pending mismatch cycle %u\n", c);
       return 1;
     }
@@ -367,8 +383,7 @@ int main() {
       return 1;
     }
     // Phased and fused flags outlive commit on a rising edge.
-    if (*pPA0 != (rA || eA) || *pFA0 != (rA || eA) ||
-        *pFB0 != (rB || eB)) {
+    if (!*pPA0 || !*pFA0 || !*pFB0) {
       std::fprintf(stderr, "pending lost after commit cycle %u\n", c);
       return 1;
     }

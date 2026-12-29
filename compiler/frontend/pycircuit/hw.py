@@ -1351,7 +1351,6 @@ class Circuit(Module):
             ),
         )
 
-        # ``pyc.reg`` enable is scalar i1 (shared across vector lanes).
         en_w = Wire.as_wire(en, width=1, m=self)
         
         if en_w.ty != Bits(1):

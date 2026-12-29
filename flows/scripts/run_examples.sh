@@ -918,8 +918,8 @@ module attributes {pyc.top = @neg_cross_clock_path, pyc.frontend.contract = "pyc
     %en = pyc.constant 1 : i1
     %init = pyc.constant 0 : i8
     %c0 = pyc.constant 0 : i8
-    %qa = pyc.reg %clk_a, %rst_a, %en, %c0, %init : i8
-    %qb = pyc.reg %clk_b, %rst_b, %en, %qa, %init : i8
+    %qa = pyc.reg %clk_a, %rst_a, %c0, %init : i8
+    %qb = pyc.reg %clk_b, %rst_b, %qa, %init : i8
     return %qb : i8
   }
 }

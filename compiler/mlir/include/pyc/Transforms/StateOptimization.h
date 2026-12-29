@@ -76,8 +76,20 @@ struct StateChainLink {
   llvm::SmallVector<pyc::AliasOp> aliasesFromConsumerToProducer;
 };
 
+mlir::Value resolveStateWire(mlir::Value value);
+
+struct HoldMux {
+  pyc::MuxOp mux;
+  bool holdWhenTrue = false;
+
+  mlir::Value sel() { return mux.getSel(); }
+  mlir::Value data() { return holdWhenTrue ? mux.getB() : mux.getA(); }
+};
+
+std::optional<HoldMux> matchHoldMux(pyc::RegOp reg);
+
 /// Match a proven serial state chain: `consumer.next` reaches `keyReg`'s q
-/// only through transparent aliases, with equivalent clock/reset/enable/init.
+/// only through transparent aliases, with equivalent clock/reset/init.
 /// Read-only fanout off intermediate stages is allowed; the rewrite turns it
 /// into fixed-depth delay taps.
 std::optional<StateChainLink>

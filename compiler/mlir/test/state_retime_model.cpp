@@ -16,7 +16,11 @@ int main() {
   constexpr unsigned kCycles = 613;
   for (unsigned cycle = 0; cycle < kCycles; ++cycle) {
     const bool reset = cycle < 2 || cycle == 109 || cycle == 397;
+#ifdef MODEL_ALWAYS_ENABLED
+    const bool enable = true;
+#else
     const bool enable = cycle % 11 != 3 && cycle % 11 != 4 && cycle % 17 != 8;
+#endif
     const std::uint8_t input =
         static_cast<std::uint8_t>(cycle * 73 + cycle / 3 + 19);
     const std::uint8_t rhs =

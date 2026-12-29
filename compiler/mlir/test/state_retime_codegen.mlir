@@ -19,17 +19,35 @@ module attributes {pyc.top = @state_retime_codegen,
     %seven = pyc.constant 7 : i8
     %lhsInit = pyc.constant 7 : i8
     %rhsInit = pyc.constant 19 : i8
-    %q0 = pyc.reg %clk, %rst, %en, %in, %init0 : i8
+    %q0_d = pyc.wire : i8
+    %q0 = pyc.reg %clk, %rst, %q0_d, %init0 : i8
     %next1 = pyc.add %q0, %five : i8, i8 -> i8
-    %q1 = pyc.reg %clk, %rst, %en, %next1, %init1 : i8
+    %q1_d = pyc.wire : i8
+    %q1 = pyc.reg %clk, %rst, %q1_d, %init1 : i8
     %next2 = pyc.xor %q1, %mask : i8, i8 -> i8
-    %q2 = pyc.reg %clk, %rst, %en, %next2, %init2 : i8
-    %branch = pyc.reg %clk, %rst, %en, %q0, %init0 : i8
+    %q2_d = pyc.wire : i8
+    %q2 = pyc.reg %clk, %rst, %q2_d, %init2 : i8
+    %branch_d = pyc.wire : i8
+    %branch = pyc.reg %clk, %rst, %branch_d, %init0 : i8
     %stage0 = pyc.xor %q0, %side_mask : i8, i8 -> i8
     %stage1 = pyc.add %q1, %seven : i8, i8 -> i8
-    %lhsQ = pyc.reg %clk, %rst, %en, %in, %lhsInit : i8
-    %rhsQ = pyc.reg %clk, %rst, %en, %rhs, %rhsInit : i8
+    %lhsQ_d = pyc.wire : i8
+    %lhsQ = pyc.reg %clk, %rst, %lhsQ_d, %lhsInit : i8
+    %rhsQ_d = pyc.wire : i8
+    %rhsQ = pyc.reg %clk, %rst, %rhsQ_d, %rhsInit : i8
     %less = pyc.ult %lhsQ, %rhsQ : i8, i8 -> i1
+    %q0_h = pyc.mux %en, %in, %q0 : i1, i8, i8 -> i8
+    pyc.assign %q0_d, %q0_h : i8
+    %q1_h = pyc.mux %en, %next1, %q1 : i1, i8, i8 -> i8
+    pyc.assign %q1_d, %q1_h : i8
+    %q2_h = pyc.mux %en, %next2, %q2 : i1, i8, i8 -> i8
+    pyc.assign %q2_d, %q2_h : i8
+    %branch_h = pyc.mux %en, %q0, %branch : i1, i8, i8 -> i8
+    pyc.assign %branch_d, %branch_h : i8
+    %lhsQ_h = pyc.mux %en, %in, %lhsQ : i1, i8, i8 -> i8
+    pyc.assign %lhsQ_d, %lhsQ_h : i8
+    %rhsQ_h = pyc.mux %en, %rhs, %rhsQ : i1, i8, i8 -> i8
+    pyc.assign %rhsQ_d, %rhsQ_h : i8
     func.return %stage0, %stage1, %q2, %branch, %less : i8, i8, i8, i8, i1
   }
 }

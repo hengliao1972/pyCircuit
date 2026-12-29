@@ -11,16 +11,16 @@ func.func @two_domains(%clk: !pyc.clock, %clk2: !pyc.clock, %rst: !pyc.reset, %i
   %en = arith.constant 1 : i1
   %clk_alias = pyc.alias %clk : !pyc.clock
   // Same domain: loop 0.
-  // CHECK: pyc.reg %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}} {pyc.loop_id = 0 : i64}
-  %q0 = pyc.reg %clk, %rst, %en, %in, %c0 : i8
-  // CHECK: pyc.reg %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}} {pyc.loop_id = 0 : i64}
-  %q1 = pyc.reg %clk, %rst, %en, %q0, %c0 : i8
+  // CHECK: pyc.reg %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}} {pyc.loop_id = 0 : i64}
+  %q0 = pyc.reg %clk, %rst, %in, %c0 : i8
+  // CHECK: pyc.reg %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}} {pyc.loop_id = 0 : i64}
+  %q1 = pyc.reg %clk, %rst, %q0, %c0 : i8
   // Alias resolves to the same loop.
-  // CHECK: pyc.reg %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}} {pyc.loop_id = 0 : i64}
-  %q2 = pyc.reg %clk_alias, %rst, %en, %q1, %c0 : i8
+  // CHECK: pyc.reg %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}} {pyc.loop_id = 0 : i64}
+  %q2 = pyc.reg %clk_alias, %rst, %q1, %c0 : i8
   // Second clock: loop 1.
-  // CHECK: pyc.reg %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}} {pyc.loop_id = 1 : i64}
-  %q3 = pyc.reg %clk2, %rst, %en, %q2, %c0 : i8
+  // CHECK: pyc.reg %{{.*}}, %{{.*}}, %{{.*}}, %{{.*}} {pyc.loop_id = 1 : i64}
+  %q3 = pyc.reg %clk2, %rst, %q2, %c0 : i8
   return %q3 : i8
 }
 

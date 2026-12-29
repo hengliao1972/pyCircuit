@@ -5,7 +5,7 @@ func.func @pinned(%clk: !pyc.clock, %rst: !pyc.reset) -> i1 {
   %init = pyc.constant 0 : i1
   %w = pyc.wire : i1
   %n = pyc.not %w : i1
-  %q = pyc.reg %clk, %rst, %en, %n, %init : i1
+  %q = pyc.reg %clk, %rst, %n, %init : i1
   %x = pyc.not %q : i1
   pyc.assign %w, %x : i1
   return %q : i1

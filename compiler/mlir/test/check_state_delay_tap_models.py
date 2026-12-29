@@ -22,26 +22,37 @@ def main() -> None:
     source = HERE / "state_delay_tap_codegen.mlir"
     with tempfile.TemporaryDirectory(prefix="pyc-delay-tap-", dir="/tmp") as path:
         temp = Path(path)
-        opt_cpp = temp / "opt.hpp"
-        opt_stats = emit(args.pycc, source, opt_cpp)
-        header = opt_cpp.read_text(encoding="utf-8")
-        if "DelayLoop " not in header and "pycDelayLine<" not in header:
-            raise AssertionError("opt: chain was not folded into a delay line")
-        if opt_stats.get("reg_count") != 4 or opt_stats.get("reg_bits") != 32:
-            raise AssertionError(f"opt: logical state changed: {opt_stats}")
-
-        # The driver carries an independent software model and asserts the
-        # optimized tap/tail values every cycle, so no unoptimized C++ arm is
-        # needed.
-        driver = HERE / "state_delay_tap_model.cpp"
-        compile_cpp(args.cxx, opt_cpp, temp / "opt_bin", driver)
-        cycles, checksum = result([str(temp / "opt_bin")])
-        print(
-            "delay tap verified: 4-reg chain -> one depth-4 history "
-            f"with depth-2 tap; optimized C++ matched the software model for "
-            f"{cycles} cycles "
-            f"(checksum={checksum})"
+        always = temp / "always.mlir"
+        always.write_text(source.read_text(encoding="utf-8").replace(
+            "    %init = pyc.constant 0 : i8\n",
+            "    %init = pyc.constant 0 : i8\n"
+            "    %always = pyc.constant 1 : i1\n",
+        ).replace("%en, ", "%always, "), encoding="utf-8")
+        arms = (
+            ("register chain", source, ("RegLoop ",), ()),
+            ("delay line", always, ("DelayLoop ", "pycDelayLine<"),
+             ("-DMODEL_ALWAYS_ENABLED",)),
         )
+        for n, (lowered_as, src, markers, flags) in enumerate(arms):
+            opt_cpp = temp / f"opt{n}.hpp"
+            opt_stats = emit(args.pycc, src, opt_cpp)
+            header = opt_cpp.read_text(encoding="utf-8")
+            if not any(marker in header for marker in markers):
+                raise AssertionError(f"opt: chain was not lowered as {lowered_as}")
+            if opt_stats.get("reg_count") != 4 or opt_stats.get("reg_bits") != 32:
+                raise AssertionError(f"opt: logical state changed: {opt_stats}")
+
+            # The driver carries an independent software model and asserts the
+            # tap/tail values every cycle, so no unoptimized C++ arm is needed.
+            driver = HERE / "state_delay_tap_model.cpp"
+            binary = temp / f"opt{n}_bin"
+            compile_cpp(args.cxx, opt_cpp, binary, driver, *flags)
+            cycles, checksum = result([str(binary)])
+            print(
+                f"delay tap verified ({lowered_as}): 4-reg chain with a depth-2 "
+                "tap; optimized C++ matched the software model for "
+                f"{cycles} cycles (checksum={checksum})"
+            )
 
 
 if __name__ == "__main__":

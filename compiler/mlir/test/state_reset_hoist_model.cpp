@@ -12,7 +12,8 @@ namespace {
 constexpr unsigned kCycles = 320;
 
 struct Ref {
-  std::uint8_t q_f1 = 0, q_f2 = 0, q_const = 0, q_port = 0, q_comb_en = 0;
+  std::uint8_t q_f1 = 0, q_f2 = 0, q_comb = 0, q_const = 0, q_port = 0,
+                  q_comb_en = 0;
   std::uint8_t q_phased = 0, q_phased2 = 0;
   bool qb = false;
   std::array<std::uint8_t, 4> da{};
@@ -32,8 +33,9 @@ struct Ref {
     };
     upd(q_f1, rA, en, dSum);
     upd(q_f2, rB, en2, dXor);
+    upd(q_comb, rA, true, dSum);
     upd(q_const, rA, true, 7);
-    upd(q_port, rA, en, a);
+    upd(q_port, rA, true, a);
     upd(q_comb_en, rA, enComb, dSum);
     upd(q_phased, rA, oldQb, a);
     upd(q_phased2, rB, oldQb, dSum);
@@ -43,7 +45,7 @@ struct Ref {
       qb = sel;
     if (rA) {
       da.fill(0);
-    } else if (en) {
+    } else {
       da[3] = da[2];
       da[2] = da[1];
       da[1] = da[0];
@@ -51,7 +53,7 @@ struct Ref {
     }
     if (rB) {
       db.fill(0);
-    } else if (en2) {
+    } else {
       db[3] = db[2];
       db[2] = db[1];
       db[1] = db[0];
@@ -94,6 +96,7 @@ std::uint64_t run(bool initialReset) {
     ref.edge(rA, rB, en, en2, sel, a, b);
     assert(model.q_f1.value() == ref.q_f1);
     assert(model.q_f2.value() == ref.q_f2);
+    assert(model.q_comb.value() == ref.q_comb);
     assert(model.q_const.value() == ref.q_const);
     assert(model.q_port.value() == ref.q_port);
     assert(model.q_comb_en.value() == ref.q_comb_en);
@@ -102,6 +105,7 @@ std::uint64_t run(bool initialReset) {
     assert(model.q_phased2.value() == ref.q_phased2);
     assert(model.o_f1.value() == static_cast<std::uint8_t>(ref.q_f1 ^ a));
     assert(model.o_f2.value() == static_cast<std::uint8_t>(ref.q_f2 ^ b));
+    assert(model.o_comb.value() == static_cast<std::uint8_t>(ref.q_comb ^ a));
     assert(model.o_const.value() ==
            static_cast<std::uint8_t>(ref.q_const + a));
     assert(model.o_port.value() == static_cast<std::uint8_t>(ref.q_port ^ b));

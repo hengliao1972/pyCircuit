@@ -91,24 +91,23 @@ def parse_hpp(path: str) -> VerilogModule:
         }))
 
     # --- Register constructors (initializer list) ---
-    # Pattern: inst_name(clk, rst, en, d, init, q)
+    # Pattern: inst_name(clk, rst, d, init, q)
     # Find the constructor initializer list
     instances: list[Instance] = []
     ctor_re = re.compile(
-        r'(\w+_inst)\(clk,\s*rst,\s*(\w+),\s*(\w+),\s*(\w+),\s*(\w+)\)'
+        r'(\w+_inst)\(clk,\s*rst,\s*(\w+),\s*(\w+),\s*(\w+)\)'
     )
     for cm in ctor_re.finditer(text):
         inst_name = cm.group(1)
-        en = cm.group(2)
-        d = cm.group(3)
-        init = cm.group(4)
-        q = cm.group(5)
+        d = cm.group(2)
+        init = cm.group(3)
+        q = cm.group(4)
         width = reg_instances.get(inst_name, 1)
         instances.append(Instance(
             module_type="pyc_reg",
             inst_name=inst_name,
             params={"WIDTH": str(width)},
-            connections={"clk": "clk", "rst": "rst", "en": en, "d": d, "init": init, "q": q},
+            connections={"clk": "clk", "rst": "rst", "d": d, "init": init, "q": q},
         ))
 
     # --- Memory constructors ---

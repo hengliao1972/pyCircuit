@@ -81,7 +81,7 @@ mkdir -p "${OUT}/state"
 "${PYCC}" "${OUT}/comb_dirty_state.pyc" --emit=cpp \
   -o "${OUT}/state/comb_dirty_state.cpp"
 state_cpp="${OUT}/state/comb_dirty_state.cpp"
-require 'if (pyc_comb_5 != pyc_mux_8) {' "${state_cpp}" \
+require 'if (pyc_comb_4 != pyc_mux_7) {' "${state_cpp}" \
   "lane mark publish did not take the branch form"
 require '_pyc_lane_marks_1[0u] |= 0x1ull;' "${state_cpp}" \
   "branch form dropped the lane mark"

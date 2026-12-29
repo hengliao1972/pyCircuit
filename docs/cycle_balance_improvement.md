@@ -39,7 +39,7 @@
 |------|------|
 | `pyc.wire` | 组合线网占位 |
 | `pyc.assign` | `dst`（须为 `wire` 结果）← `src` |
-| `pyc.reg` | `clk, rst, en, next, init` → `q` |
+| `pyc.reg` | `clk, rst, next, init` → `q` |
 | `pyc.comb` | 融合组合区（与 tick/transfer 后端协作） |
 | `pyc.instance` | 层次实例 |
 
@@ -71,7 +71,7 @@
   - 从函数体中解析 **默认 `clk/rst`**（例如取第一个 `pyc.reg` 的时钟与复位；若存在多组不一致则报错）。  
   - 对每个带周期属性的 `pyc.assign`，计算 `d`，调用 `getOrCreateDelayed(src, d, clk, rst)`：  
     - 内部缓存 `map[(src,clk,rst,d)] → q`；  
-    - 递归构造：`delayed(src,0)=src`；`delayed(src,k)` = 一级 `pyc.reg`，`next = delayed(src,k-1)`，`en = 1`，`init = 0`。  
+    - 递归构造：`delayed(src,0)=src`；`delayed(src,k)` = 一级 `pyc.reg`，`next = delayed(src,k-1)`，`init = 0`。  
   - 将 `assign` 的 `src` 操作数替换为延迟链输出；**移除**周期属性，避免重复执行。  
 - **插入位置**：在对应 `pyc.assign` **之前**（保证 `src` 支配新寄存器）。  
 - **流水线位置**：在 **`pyc-eliminate-wires` 之前** 运行——此时仍保留 `wire`+`assign` 形态，与 `assign` 校验一致。
@@ -80,7 +80,7 @@
 
 - 前端/Python 生成 `dst_cycle`/`src_cycle`。  
 - 与 `pyc-check-clock-domains` 对齐：显式校验 balance 寄存器与目标 assign 的域一致。  
-- 带 `en` 的流水线寄存（非恒 1）的精确语义与共享策略。  
+- 带保持（`next = mux(en, new, q)`）的流水线寄存的共享策略。  
 - 在 `pyc-fuse-comb` 之后是否再跑一遍 CSE 以合并重复别名。
 
 ## 5. 文档索引

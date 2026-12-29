@@ -12,8 +12,9 @@ frontend 为平衡周期插入的 `_v5_bal_*` 串行寄存器链，在 C++ model
 
 ## 2. 语义
 
-- `pyc.delay_line %clk, %rst, %en, %next, %init {depth = N}`：`q` 是第 N 拍前的 `next`；
-  复位后全部历史等于 `init`。**不是 FIFO**：没有 valid/ready，`en` 为 0 时整条线冻结。
+- `pyc.delay_line %clk, %rst, %next, %init {depth = N}`：`q` 是第 N 拍前的 `next`；
+  复位后全部历史等于 `init`。**不是 FIFO**：没有 valid/ready，每个时钟沿都前进一拍。
+  带保持的寄存器链（`next = mux(en, new, q)`）各级的反馈让它不构成纯串行链，不会被折叠或 retime。
 - `pyc.delay_tap %line {depth = k}`（1 ≤ k < N）：只读视图，读第 k 级，不新增状态。
 - 一个 delay_line 不等于一个寄存器：`CollectCompileStatsPass` 按逻辑级数计
   `reg_count/reg_bits`，因此 RTL 状态量口径不变。
@@ -24,7 +25,7 @@ frontend 为平衡周期插入的 `_v5_bal_*` 串行寄存器链，在 C++ model
 `pyc-eliminate-dead-state` → `pyc-retime-pipelines` → canonicalize+CSE（pass 内）→
 `pyc-eliminate-dead-state` → `pyc-combine-delay-chains`（成链 + 等价 history 共享）。
 
-- **成链**：`consumer.next` 只经透明 alias 到达前驱 `q`，且 clk/rst/en/init 等价；
+- **成链**：`consumer.next` 只经透明 alias 到达前驱 `q`，且 clk/rst/init 等价；
   中间级允许只读 fanout，改写成 `delay_tap`。
 - **共享**：完全相同（输入、深度、init、控制）的 delay_line 合并为一个。
 - **retiming**：单源 computed pipeline 与“共同 delay 下沉”。收益来自**跨拍组合融合**

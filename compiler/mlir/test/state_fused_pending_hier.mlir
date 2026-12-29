@@ -15,8 +15,11 @@ module attributes {pyc.top = @state_fused_pending_hier,
                   pyc.value_param_types = []} {
     %init = pyc.constant 0 : i8
     %d = pyc.xor %a, %b : i8, i8 -> i8
-    %q = pyc.reg %clk, %rst, %en, %d, %init : i8
+    %q_d = pyc.wire : i8
+    %q = pyc.reg %clk, %rst, %q_d, %init : i8
     %o = pyc.xor %q, %a : i8, i8 -> i8
+    %q_h = pyc.mux %en, %d, %q : i1, i8, i8 -> i8
+    pyc.assign %q_d, %q_h : i8
     func.return %q, %o : i8, i8
   }
 
@@ -36,10 +39,16 @@ module attributes {pyc.top = @state_fused_pending_hier,
         {callee = @state_fused_pending_leaf, name = "u"}
         : (!pyc.clock, !pyc.reset, i1, i8, i8) -> (i8, i8)
     %d = pyc.add %co, %a : i8, i8 -> i8
-    %q = pyc.reg %clk, %rst, %en, %d, %init : i8
+    %q_d = pyc.wire : i8
+    %q = pyc.reg %clk, %rst, %q_d, %init : i8
     %d2 = pyc.xor %a, %b : i8, i8 -> i8
-    %q2 = pyc.reg %clk, %rst, %en_comb, %d2, %init : i8
+    %q2_d = pyc.wire : i8
+    %q2 = pyc.reg %clk, %rst, %q2_d, %init : i8
     %o = pyc.xor %q, %q2 : i8, i8 -> i8
+    %q_h = pyc.mux %en, %d, %q : i1, i8, i8 -> i8
+    pyc.assign %q_d, %q_h : i8
+    %q2_h = pyc.mux %en_comb, %d2, %q2 : i1, i8, i8 -> i8
+    pyc.assign %q2_d, %q2_h : i8
     func.return %q, %q2, %o, %cq : i8, i8, i8, i8
   }
 }

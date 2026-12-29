@@ -347,26 +347,26 @@ def PYC_DelayDepthAttr
     : OptionalAttr<ConfinedAttr<I64Attr, [IntMinValue<1>, IntMaxValue<255>]>>;
 
 def PYC_RegOp : PYC_Op<"reg", [MemoryEffects<[MemRead, MemWrite]>, AllTypesMatch<["next", "init", "q"]>]> {
-  let summary = "Clocked register with reset + enable";
-  let arguments = (ins PYC_ClockType:$clk, PYC_ResetType:$rst, I1:$en, AnyInteger:$next, AnyInteger:$init);
+  let summary = "Clocked register with reset";
+  let arguments = (ins PYC_ClockType:$clk, PYC_ResetType:$rst, AnyInteger:$next, AnyInteger:$init);
   let results = (outs AnyInteger:$q);
   let hasVerifier = 1;
-  let assemblyFormat = "$clk `,` $rst `,` $en `,` $next `,` $init attr-dict `:` type($q)";
+  let assemblyFormat = "$clk `,` $rst `,` $next `,` $init attr-dict `:` type($q)";
 }
 
 // Compact IR form of DEPTH cascaded registers with common controls. Backends
 // may choose an efficient simulator representation, but retain DEPTH states.
 def PYC_DelayLineOp : PYC_Op<"delay_line", [MemoryEffects<[MemRead, MemWrite]>, AllTypesMatch<["next", "init", "q"]>]> {
-  let summary = "Fixed-latency delay line with reset + enable";
-  let arguments = (ins PYC_ClockType:$clk, PYC_ResetType:$rst, I1:$en, AnyInteger:$next, AnyInteger:$init, PYC_DelayDepthAttr:$depth);
+  let summary = "Fixed-latency delay line with reset";
+  let arguments = (ins PYC_ClockType:$clk, PYC_ResetType:$rst, AnyInteger:$next, AnyInteger:$init, PYC_DelayDepthAttr:$depth);
   let results = (outs AnyInteger:$q);
   let hasVerifier = 1;
-  let assemblyFormat = "$clk `,` $rst `,` $en `,` $next `,` $init attr-dict `:` type($q)";
+  let assemblyFormat = "$clk `,` $rst `,` $next `,` $init attr-dict `:` type($q)";
 }
 
 // Read-only view of an internal stage of a fixed-depth delay line.  The
 // producer remains the owner of the storage; this op only exposes the value
-// that would be present after `depth` enabled edges.
+// that would be present after `depth` edges.
 def PYC_DelayTapOp : PYC_Op<"delay_tap",
     [AllTypesMatch<["line", "tap"]>,
      DeclareOpInterfaceMethods<MemoryEffectsOpInterface>]> {

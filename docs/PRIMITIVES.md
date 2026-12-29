@@ -29,7 +29,6 @@ Ports:
 
 - `clk` (i1 / wire)
 - `rst` (i1 / wire)
-- `en` (i1 / wire)
 - `d` (W-bit)
 - `init` (W-bit)
 - `q` (W-bit)
@@ -37,7 +36,10 @@ Ports:
 Semantics (posedge `clk`):
 
 - if `rst`: `q <= init`
-- else if `en`: `q <= d`
+- else: `q <= d`
+
+The register has no enable port. A hold is expressed in the data path as
+`d = en ? new : q`.
 
 ### 1.3 `Vec<T, N>`（已删除）
 

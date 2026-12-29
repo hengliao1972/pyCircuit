@@ -30,10 +30,10 @@ if sorted(leaves) != ["fwd", "mid"] or ir.count("pyc.alias") != 2:
   --pyc-fuse-comb | python3 -c '
 import re, sys
 ir = sys.stdin.read()
-reg = re.search(r"= pyc\.reg %\w+, %\w+, (%\d+), (%\d+), (%\d+)", ir)
+reg = re.search(r"= pyc\.reg %\w+, %\w+, (%\d+), (%\d+)", ir)
 ok = (ir.count("pyc.comb(") == 2 and reg and ir.index("pyc.reg") < ir.index("pyc.comb(")
-      and re.search(reg.group(2) + r" = pyc\.wire", ir)
-      and all(re.search(reg.group(i) + r" = pyc\.constant", ir) for i in (1, 3))
+      and re.search(reg.group(1) + r" = pyc\.wire", ir)
+      and (re.search(reg.group(2) + r" = pyc\.constant", ir))
       and "pyc.constant" in ir[ir.index("pyc.comb("):])
 if not ok:
     raise SystemExit(f"fail: state op was not hoisted ahead of one comb\n{ir}")

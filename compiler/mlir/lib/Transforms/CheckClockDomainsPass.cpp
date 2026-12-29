@@ -536,11 +536,11 @@ public:
     // Intra-function sampled-operand checks (no combinational cross-domain paths).
     func.walk([&](Operation *op) {
       if (auto r = dyn_cast<pyc::RegOp>(op)) {
-        checkSampled(op, r.getClk(), {r.getEn(), r.getNext(), r.getInit()});
+        checkSampled(op, r.getClk(), {r.getNext(), r.getInit()});
         return;
       }
       if (auto delay = dyn_cast<pyc::DelayLineOp>(op)) {
-        checkSampled(op, delay.getClk(), {delay.getEn(), delay.getNext(), delay.getInit()});
+        checkSampled(op, delay.getClk(), {delay.getNext(), delay.getInit()});
         return;
       }
       if (auto f = dyn_cast<pyc::FifoOp>(op)) {

@@ -11,9 +11,9 @@ module attributes {pyc.top = @merge_reg_copies_model,
     %one = pyc.constant 1 : i1
     %zero = pyc.constant 0 : i8
     %n = pyc.and %a, %b : i8, i8 -> i8
-    %q1 = pyc.reg %clk, %rst, %one, %n, %zero : i8
-    %q2 = pyc.reg %clk, %rst, %one, %q1, %zero : i8
-    %qc = pyc.reg %clk, %rst, %one, %a, %zero : i8
+    %q1 = pyc.reg %clk, %rst, %n, %zero : i8
+    %q2 = pyc.reg %clk, %rst, %q1, %zero : i8
+    %qc = pyc.reg %clk, %rst, %a, %zero : i8
     %t = pyc.xor %q1, %q2 : i8, i8 -> i8
     %out = pyc.xor %t, %qc : i8, i8 -> i8
     func.return %out : i8

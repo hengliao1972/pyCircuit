@@ -36,7 +36,7 @@ lines = [
 for i in range(1, n):
     lines.append(f'    %v{i} = pyc.alias %v{i - 1} : i1')
 lines += [
-    f'    %q = pyc.reg %clk, %rst, %en, %v{n - 1}, %init : i1',
+    f'    %q = pyc.reg %clk, %rst, %v{n - 1}, %init : i1',
     '    return %q : i1',
     '  }',
     f'  func.func @top(%clk: !pyc.clock, %rst: !pyc.reset, %d: i1) -> i1 attributes {{{attrs}}} {{',

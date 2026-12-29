@@ -88,7 +88,7 @@ inline std::ostream &operator<<(std::ostream &os, const pyc_not<Width> &m) {
 
 template <unsigned Width>
 inline std::ostream &operator<<(std::ostream &os, const pycReg<Width> &m) {
-  os << "pycReg<" << Width << ">{en=" << m.en << " d=" << m.d << " init=" << m.init << " q=" << m.q << "}";
+  os << "pycReg<" << Width << ">{d=" << m.d << " init=" << m.init << " q=" << m.q << "}";
   return os;
 }
 

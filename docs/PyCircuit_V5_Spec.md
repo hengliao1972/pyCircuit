@@ -423,8 +423,8 @@ def design(m: CycleAwareCircuit, domain: CycleAwareDomain):
 生成的 MLIR：
 
 ```mlir
-%a_delayed1 = pyc.reg %clk, %rst, %en, %a, %reset_val : i8
-%a_delayed2 = pyc.reg %clk, %rst, %en, %a_delayed1, %reset_val : i8
+%a_delayed1 = pyc.reg %clk, %rst, %a, %reset_val : i8
+%a_delayed2 = pyc.reg %clk, %rst, %a_delayed1, %reset_val : i8
 %result = pyc.add %a_delayed2, %b : i8
 ```
 

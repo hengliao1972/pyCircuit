@@ -7,7 +7,7 @@ module {
     %zero = pyc.constant 0 : i1
     %init = pyc.concat(%zero, %zero) : (i1, i1) -> i2
     %w = pyc.wire : i2
-    %q = pyc.reg %clk, %rst, %en, %w, %init : i2
+    %q = pyc.reg %clk, %rst, %w, %init : i2
     %one = pyc.constant 1 : i2
     %inc = pyc.add %q, %one : i2, i2 -> i2
     pyc.assign %w, %inc : i2
@@ -20,8 +20,8 @@ module {
     %zero = pyc.constant 0 : i4
     %w0 = pyc.wire : i4
     %w1 = pyc.wire : i4
-    %a = pyc.reg %clk, %rst, %en, %w0, %zero : i4
-    %b = pyc.reg %clk, %rst, %en, %w1, %zero : i4
+    %a = pyc.reg %clk, %rst, %w0, %zero : i4
+    %b = pyc.reg %clk, %rst, %w1, %zero : i4
     pyc.assign %w0, %b : i4
     pyc.assign %w1, %a : i4
     func.return
@@ -31,7 +31,7 @@ module {
     %en = pyc.constant 1 : i1
     %zero = pyc.constant 0 : i2
     %w = pyc.wire : i2
-    %dl = pyc.delay_line %clk, %rst, %en, %w, %zero {depth = 2 : i64} : i2
+    %dl = pyc.delay_line %clk, %rst, %w, %zero {depth = 2 : i64} : i2
     %tap = pyc.delay_tap %dl {depth = 1 : i64} : i2
     %n = pyc.xor %dl, %tap : i2, i2 -> i2
     pyc.assign %w, %n : i2
@@ -42,7 +42,7 @@ module {
     %en = pyc.constant 1 : i1
     %zero = pyc.constant 0 : i1
     %w = pyc.wire : i1
-    %q = pyc.reg %clk, %rst, %en, %w, %zero : i1
+    %q = pyc.reg %clk, %rst, %w, %zero : i1
     %inv = pyc.comb(%q) : (i1) -> i1 {
     ^bb0(%x: i1):
       %r = pyc.not %x : i1
@@ -57,7 +57,7 @@ module {
     %bit = pyc.constant 0 : i1
     %init = pyc.concat(%bit, %bit, %bit, %bit) : (i1, i1, i1, i1) -> i4
     %w = pyc.wire : i4
-    %q = pyc.reg %clk, %rst, %en, %w, %init : i4
+    %q = pyc.reg %clk, %rst, %w, %init : i4
     %inv = pyc.not %q : i4
     %next = pyc.mux %en, %din, %q : i1, i4, i4 -> i4
     pyc.assign %w, %next : i4
@@ -69,7 +69,7 @@ module {
     %en = pyc.constant 1 : i1
     %zero = pyc.constant 0 : i1
     %w = pyc.wire : i1
-    %q = pyc.reg %clk, %rst, %en, %w, %zero : i1
+    %q = pyc.reg %clk, %rst, %w, %zero : i1
     %inv = pyc.comb(%q) : (i1) -> i1 {
     ^bb0(%x: i1):
       %r = pyc.not %x : i1
@@ -83,21 +83,21 @@ module {
   func.func @observed_state_kept(%clk: !pyc.clock, %rst: !pyc.reset, %in: i8) {
     %en = pyc.constant 1 : i1
     %init = pyc.constant 0 : i8
-    %q = pyc.reg %clk, %rst, %en, %in, %init : i8
+    %q = pyc.reg %clk, %rst, %in, %init : i8
     %tap = pyc.alias %q {pyc.name = "debug_tap", pyc.probe.internal = true} : i8
     func.return
   }
 
   func.func @observed_reg_direct(%clk: !pyc.clock, %rst: !pyc.reset, %en: i1, %in: i8) {
     %init = pyc.constant 0 : i8
-    %q = pyc.reg %clk, %rst, %en, %in, %init {pyc.observable = true} : i8
+    %q = pyc.reg %clk, %rst, %in, %init {pyc.observable = true} : i8
     func.return
   }
 
   func.func @assert_keeps_state(%clk: !pyc.clock, %rst: !pyc.reset, %en: i1, %cond: i1) {
     %zero = pyc.constant 0 : i1
     %w = pyc.wire : i1
-    %q = pyc.reg %clk, %rst, %en, %w, %zero : i1
+    %q = pyc.reg %clk, %rst, %w, %zero : i1
     %n = pyc.or %q, %cond : i1, i1 -> i1
     pyc.assign %w, %n : i1
     pyc.assert %q
@@ -111,7 +111,7 @@ module {
     %zero32 = arith.constant 0 : i32
     %zero4 = arith.constant 0 : i4
     %w = pyc.wire : i32
-    %q = pyc.reg %clk, %rst, %en, %w, %zero32 : i32
+    %q = pyc.reg %clk, %rst, %w, %zero32 : i32
     %inv = pyc.not %q : i32
     pyc.assign %w, %inv : i32
     %r = "pyc.async_mem_nm"(%false, %zero5, %true, %zero5, %q, %zero4, %clk) {depth = 32 : i64, name = "mem_keep", rd_ports = 1 : i64, wr_ports = 1 : i64, operandSegmentSizes = array<i32: 1, 1, 1, 1, 1, 1, 1>} : (i1, i5, i1, i5, i32, i4, !pyc.clock) -> i32
@@ -152,7 +152,7 @@ module {
     %en = pyc.constant 1 : i1
     %zero = pyc.constant 0 : i1
     %w = pyc.wire : i1
-    %q = pyc.reg %clk, %rst, %en, %w, %zero : i1
+    %q = pyc.reg %clk, %rst, %w, %zero : i1
     %c:2 = pyc.comb(%a, %q) : (i1, i1) -> (i1, i1) {
     ^bb0(%x: i1, %y: i1):
       %r0 = pyc.not %x : i1

@@ -3364,6 +3364,8 @@ contract.
 
 ## Decision 0150: Generated modules expose `eval()` + `step()`; the sequential sweeps become private
 
+## Decision 0151: State primitives have no enable operand; holds are data-path muxes
+
 **Status:** Accepted
 
 **Context / Goal**
@@ -3425,3 +3427,36 @@ that the sequential sweeps are private implementation details of the module.
 - Drivers and white-box test gates use `eval()` where they previously called
   the public tick verbs; testbench code no longer carries split posedge/negedge
   trait branches.
+
+Every C++ `RegLoop` lane and `pycReg` read an enable wire, so the emitter had
+to group registers by `(clock, reset, enable)` and a design with per-register enables
+ended up with one loop per register. The enable only selects between "take
+`next`" and "hold", which is data-path logic. Carrying it through the IR also
+forced every pass, both emitters and the runtime to handle a second data input.
+
+**Decision (strong constraint / required changes)**
+- `pyc.reg` is `(clk, rst, next, init)` and `pyc.delay_line` is
+  `(clk, rst, next, init)` with `depth`. Neither has an enable operand. This is a
+  hard break: MLIR with the five-operand form does not parse.
+- Producers express a hold in the data path: `next = pyc.mux en, new, q`. The
+  Python frontend emits this mux whenever a register write has a non-constant
+  enable; a constant-true enable emits no mux.
+- `pyc_reg.hpp`, `pyc_state_loop.hpp`, `pyc_reg.v`, `CppEmitter` and
+  `VerilogEmitter` have no enable input. State loops group by clock domain and
+  reset.
+- Passes that recognize registers treat the hold arm as part of the next value:
+  `pyc-merge-reg-copies` and `pyc-pack-i1-regs` match the hold mux;
+  `pyc-combine-delay-chains` and `pyc-retime-pipelines` do not fold held chains,
+  because each stage feeds back its own `q`.
+
+**Implications**
+- Amends Decision 0049 for `pyc.reg`: a disabled register rewrites its current
+  value instead of skipping the write. The observable value is unchanged.
+- Amends Decisions 0053/0148 for register write probes: a probed register records
+  a `Write` event on every non-reset clock edge. No enable-derived write intent is
+  available for registers. Memory write probes keep their write-enable intent.
+- External producers of pyc MLIR (e.g. fir2pyc) must emit the four-operand form.
+
+**Source**
+- PR #153 review: move the enable fold into frontend IR generation so `pyc.reg`
+  carries no `en`.

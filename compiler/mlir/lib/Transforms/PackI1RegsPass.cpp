@@ -29,7 +29,7 @@ struct PackI1RegsPass : public PassWrapper<PackI1RegsPass, OperationPass<func::F
 
   StringRef getArgument() const override { return "pyc-pack-i1-regs"; }
   StringRef getDescription() const override {
-    return "Pack runs of i1 pyc.reg ops with the same clk/rst/en into a wider reg (reduces primitive count in codegen)";
+    return "Pack runs of i1 pyc.reg ops with the same clk/rst/hold into a wider reg (reduces primitive count in codegen)";
   }
 
   void runOnOperation() override {
@@ -40,7 +40,7 @@ struct PackI1RegsPass : public PassWrapper<PackI1RegsPass, OperationPass<func::F
 
   void packBlock(Block &b) {
     // Scan the block and collect "runs" of i1 regs that:
-    // - share clk/rst/en,
+    // - share clk/rst and hold condition,
     // - are not used (via q or alias results) until after the run ends.
     //
     // This is conservative but matches the common "declare regs up-front" style
@@ -48,7 +48,14 @@ struct PackI1RegsPass : public PassWrapper<PackI1RegsPass, OperationPass<func::F
     llvm::SmallVector<pyc::RegOp> runRegs;
     llvm::SmallVector<pyc::AliasOp> runAliases;
     llvm::DenseSet<Value> runVals;
-    Value runClk, runRst, runEn;
+    Value runClk, runRst, runSel;
+    bool runHoldWhenTrue = false;
+
+    auto holdKey = [](pyc::RegOp r) -> std::pair<Value, bool> {
+      if (std::optional<HoldMux> hold = matchHoldMux(r))
+        return {hold->sel(), hold->holdWhenTrue};
+      return {Value(), false};
+    };
 
     auto clearRun = [&]() {
       runRegs.clear();
@@ -56,13 +63,15 @@ struct PackI1RegsPass : public PassWrapper<PackI1RegsPass, OperationPass<func::F
       runVals.clear();
       runClk = Value();
       runRst = Value();
-      runEn = Value();
+      runSel = Value();
+      runHoldWhenTrue = false;
     };
 
     auto sameKey = [&](pyc::RegOp r) -> bool {
       if (runRegs.empty())
         return true;
-      return r.getClk() == runClk && r.getRst() == runRst && r.getEn() == runEn;
+      return r.getClk() == runClk && r.getRst() == runRst &&
+             holdKey(r) == std::make_pair(runSel, runHoldWhenTrue);
     };
 
     auto flushRun = [&](Operation *insertBefore) {
@@ -107,7 +116,7 @@ struct PackI1RegsPass : public PassWrapper<PackI1RegsPass, OperationPass<func::F
         }
       }
 
-      // Start/extend a run on i1 regs with the same clk/rst/en.
+      // Start/extend a run on i1 regs with the same clk/rst/hold.
       if (auto r = dyn_cast<pyc::RegOp>(op)) {
         if (!isI1(r.getType())) {
           flushRun(&op);
@@ -119,7 +128,7 @@ struct PackI1RegsPass : public PassWrapper<PackI1RegsPass, OperationPass<func::F
         if (runRegs.empty()) {
           runClk = r.getClk();
           runRst = r.getRst();
-          runEn = r.getEn();
+          std::tie(runSel, runHoldWhenTrue) = holdKey(r);
         }
         runRegs.push_back(r);
         runVals.insert(r.getQ());
@@ -149,12 +158,19 @@ struct PackI1RegsPass : public PassWrapper<PackI1RegsPass, OperationPass<func::F
       initInputs.push_back(r.getInit());
     }
 
+    llvm::SmallVector<std::optional<HoldMux>> holds;
+    for (pyc::RegOp r : regs)
+      holds.push_back(matchHoldMux(r));
+    const bool held = holds.front().has_value();
+
     pyc::RegOp first = regs.front();
     Location loc = first.getLoc();
-    Value nextPacked = builder.create<pyc::ConcatOp>(loc, packedTy, nextInputs).getResult();
+    Value nextPacked =
+        held ? builder.create<pyc::WireOp>(loc, packedTy).getResult()
+             : builder.create<pyc::ConcatOp>(loc, packedTy, nextInputs).getResult();
     Value initPacked = builder.create<pyc::ConcatOp>(loc, packedTy, initInputs).getResult();
     auto packedReg =
-        builder.create<pyc::RegOp>(loc, packedTy, first.getClk(), first.getRst(), first.getEn(), nextPacked, initPacked);
+        builder.create<pyc::RegOp>(loc, packedTy, first.getClk(), first.getRst(), nextPacked, initPacked);
 
     llvm::SmallVector<Value> bits;
     bits.reserve(n);
@@ -206,11 +222,31 @@ struct PackI1RegsPass : public PassWrapper<PackI1RegsPass, OperationPass<func::F
       a.getResult().replaceAllUsesWith(newAlias.getResult());
     }
 
+    if (held)
+      driveHeldPack(packedReg, nextPacked, holds);
+
     // Erase old ops (reverse order to keep iterators stable and respect SSA uses).
     for (pyc::AliasOp a : llvm::reverse(aliases))
       a.erase();
     for (pyc::RegOp r : llvm::reverse(regs))
       r.erase();
+  }
+
+  void driveHeldPack(pyc::RegOp packedReg, Value wire,
+                     MutableArrayRef<std::optional<HoldMux>> holds) {
+    Location loc = packedReg.getLoc();
+    OpBuilder builder(packedReg->getBlock()->getTerminator());
+    llvm::SmallVector<Value> data;
+    for (std::optional<HoldMux> &hold : llvm::reverse(holds))
+      data.push_back(hold->data());
+    Value packedData =
+        builder.create<pyc::ConcatOp>(loc, wire.getType(), data);
+    Value held = packedReg.getQ();
+    const bool holdWhenTrue = holds.front()->holdWhenTrue;
+    Value next = builder.create<pyc::MuxOp>(
+        loc, wire.getType(), holds.front()->sel(),
+        holdWhenTrue ? held : packedData, holdWhenTrue ? packedData : held);
+    builder.create<pyc::AssignOp>(loc, wire, next);
   }
 };
 

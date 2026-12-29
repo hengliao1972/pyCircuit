@@ -165,7 +165,7 @@ pyCircuit/
 | Op | 语义 |
 |----|------|
 | `pyc.wire` / `pyc.assign` | 组合线占位 / 驱动 |
-| `pyc.reg` | `(clk, rst, en, next, init) → q` 时钟寄存器 |
+| `pyc.reg` | `(clk, rst, next, init) → q` 时钟寄存器（无 en；保持用 `next = mux(en, new, q)`） |
 | `pyc.fifo` | 单时钟 ready/valid FIFO（attr `depth`） |
 | `pyc.async_mem_nm` | 组合读同步写字节存储（N 读 × M 写；可选 `init`） |
 | `pyc.sync_mem_nm` | 同步 N 读 × M 写（attr `depth`/`read_mode`；1R1W 与 2R1W 为其特例） |
@@ -245,7 +245,7 @@ fuse 条件：`--sim-mode=cpp-only` 且 `--cpp-only-preserve-ops` 时关闭（�
 
 ### 5.3 向量处理策略
 
-- **前端展开**：Vector 只是 Python 前端 / API 层的类型；发射 `.pyc` 时每个逐 lane 运算变成一条标量 op，`reduce_*` 按 `mode` 生成链式或树形标量 op，向量状态拆成共享 clk/rst/en 的 per-lane `pyc.reg`。
+- **前端展开**：Vector 只是 Python 前端 / API 层的类型；发射 `.pyc` 时每个逐 lane 运算变成一条标量 op，`reduce_*` 按 `mode` 生成链式或树形标量 op，向量状态拆成共享 clk/rst 的 per-lane `pyc.reg`。
 - **端口 packed**：模块边界的向量端口写成单根 packed `i{leaf*lanes}` 总线（lane 0 在 LSB），入口 `pyc.extract` 拆 lane、出口 `pyc.concat` 打包；实例边界同样只传这根总线。
 - **pycc 无向量 pass**：dialect 中已无 `vector<>` 类型与 `pyc.v_*` op，管线里没有 unroll / SLP 阶段，emitter 只处理标量 `Wire<W>`。
 

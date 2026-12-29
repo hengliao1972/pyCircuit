@@ -11,7 +11,6 @@ module pyc_reg #(
 ) (
   input             clk,
   input             rst,
-  input             en,
   input  [WIDTH-1:0] d,
   input  [WIDTH-1:0] init,
   output reg [WIDTH-1:0] q
@@ -21,14 +20,14 @@ module pyc_reg #(
       always @(posedge clk) begin
         if (rst)
           q <= init;
-        else if (en)
+        else
           q <= d;
       end
     end else begin : g_param
       always @(posedge clk) begin
         if (rst)
           q <= INIT;
-        else if (en)
+        else
           q <= d;
       end
     end

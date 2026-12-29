@@ -858,7 +858,6 @@ static LogicalResult emitFunc(func::FuncOp f, raw_ostream &os, const VerilogEmit
           }
           os << "  .clk(" << nt.get(r.getClk()) << "),\n";
           os << "  .rst(" << nt.get(r.getRst()) << "),\n";
-          os << "  .en(" << nt.get(r.getEn()) << "),\n";
           os << "  .d(" << nt.get(r.getNext()) << suffix << "),\n";
           os << "  .init(" << nt.get(r.getInit()) << suffix << "),\n";
           os << "  .q(" << nt.get(r.getQ()) << suffix << ")\n";

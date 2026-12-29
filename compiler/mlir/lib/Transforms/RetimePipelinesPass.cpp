@@ -37,7 +37,6 @@ struct StateSource {
   Value init;
   Value clk;
   Value rst;
-  Value en;
   int64_t depth = 1;
 };
 
@@ -118,14 +117,14 @@ static std::optional<StateSource> stateSource(Value value) {
   if (auto reg = value.getDefiningOp<pyc::RegOp>())
     return StateSource{
         reg.getOperation(), reg.getQ(),   reg.getNext(), reg.getInit(),
-        reg.getClk(),       reg.getRst(), reg.getEn(),   1};
+        reg.getClk(),       reg.getRst(), 1};
   if (auto delay = value.getDefiningOp<pyc::DelayLineOp>()) {
     auto depth = delay.getDepth();
     if (!depth)
       return std::nullopt;
     return StateSource{delay.getOperation(), delay.getQ(),   delay.getNext(),
                        delay.getInit(),      delay.getClk(), delay.getRst(),
-                       delay.getEn(),        static_cast<int64_t>(*depth)};
+                       static_cast<int64_t>(*depth)};
   }
   return std::nullopt;
 }
@@ -190,8 +189,7 @@ static ConeMatch matchPipelineLink(pyc::RegOp consumer, pyc::RegOp keyReg) {
       predecessor->getBlock() != consumer->getBlock())
     return {};
   if (!equivalentStateValue(predecessor.getClk(), keyReg.getClk()) ||
-      !equivalentStateValue(predecessor.getRst(), keyReg.getRst()) ||
-      !equivalentStateValue(predecessor.getEn(), keyReg.getEn()))
+      !equivalentStateValue(predecessor.getRst(), keyReg.getRst()))
     return {};
   llvm::DenseSet<Operation *> coneSet(link.coneOps.begin(), link.coneOps.end());
   for (Operation *op : link.coneOps) {
@@ -419,8 +417,7 @@ matchCommonDelayRegion(Operation *root, RetimeStats &stats) {
   for (const StateSource &source : region.sources) {
     if (source.depth != key.depth ||
         !equivalentStateValue(source.clk, key.clk) ||
-        !equivalentStateValue(source.rst, key.rst) ||
-        !equivalentStateValue(source.en, key.en))
+        !equivalentStateValue(source.rst, key.rst))
       return std::nullopt;
     llvm::DenseSet<Value> nextDeps;
     llvm::DenseSet<Value> opaqueDeps;
@@ -506,13 +503,13 @@ static void rewriteCommonDelayRegion(CommonDelayRegion &region,
   Value replacement;
   if (key.depth == 1) {
     auto reg = builder.create<pyc::RegOp>(region.root->getLoc(), resultType,
-                                          key.clk, key.rst, key.en, movedNext,
+                                          key.clk, key.rst, movedNext,
                                           init.getResult());
     reg->setAttr("pyc.optimized_by", builder.getStringAttr(kCommonDelaySink));
     replacement = reg.getQ();
   } else {
     auto delay = builder.create<pyc::DelayLineOp>(
-        region.root->getLoc(), resultType, key.clk, key.rst, key.en, movedNext,
+        region.root->getLoc(), resultType, key.clk, key.rst, movedNext,
         init.getResult(), builder.getI64IntegerAttr(key.depth));
     delay->setAttr("pyc.optimized_by", builder.getStringAttr(kCommonDelaySink));
     replacement = delay.getQ();
@@ -759,7 +756,7 @@ static void rewriteRegion(PipelineRegion &region, RetimeStats &stats) {
   const int64_t depth = static_cast<int64_t>(region.regs.size());
   auto line = lineBuilder.create<pyc::DelayLineOp>(
       head.getLoc(), head.getQ().getType(), head.getClk(), head.getRst(),
-      head.getEn(), head.getNext(), head.getInit(),
+      head.getNext(), head.getInit(),
       lineBuilder.getI64IntegerAttr(depth));
   line->setAttr("pyc.optimized_by", lineBuilder.getStringAttr(kRetimedBy));
 

@@ -45,17 +45,16 @@ int main() {
   printf("bits ok (%ld cases), sizeof(Wire<1>)=%zu sizeof(Wire<9>)=%zu\n", n, sizeof(Wire<1>), sizeof(Wire<9>));
 
   // ---- RegLoop with mixed narrow / wide lanes
-  Wire<1> rst(0), en(1);
+  Wire<1> rst(0);
   Wire<3> q3, d3(5), i3(2);
   Wire<64> q64, d64(0xDEADBEEFull), i64(7);
   Wire<8> q8, d8(200), i8(1);
   Wire<70> q70, d70{0x1111, 0x2f}, i70{9, 1};
   RegLoop loop;
-  loop.add_lanes({{q3.data(), d3.data(), &rst, &en, i3.data(), 1u},
-                  {q64.data(), d64.data(), &rst, &en, i64.data(), 1u},
-                  {q8.data(), d8.data(), &rst, &en, i8.data(), 1u},
-                  {q70.data(), d70.data(), &rst, &en, i70.data(), 2u}});
-  loop.compute(false); loop.commit();
+  loop.add_lanes({{q3.data(), d3.data(), &rst, i3.data(), 1u},
+                  {q64.data(), d64.data(), &rst, i64.data(), 1u},
+                  {q8.data(), d8.data(), &rst, i8.data(), 1u},
+                  {q70.data(), d70.data(), &rst, i70.data(), 2u}});
   loop.compute(true);
   auto &dirty = loop.commit();
   assert(q3.value() == 5 && q64.value() == 0xDEADBEEFull && q8.value() == 200);
@@ -63,12 +62,11 @@ int main() {
   assert(dirty[0] == 0xF);
   dirty[0] = 0;
   // second edge with same d: nothing changes
-  loop.compute(false); loop.commit();
   loop.compute(true); auto &d2 = loop.commit();
   assert(d2[0] == 0);
   // reset edge loads init
   rst = Wire<1>(1);
-  loop.compute(false); loop.commit(); loop.compute(true); auto &d3b = loop.commit();
+  loop.compute(true); auto &d3b = loop.commit();
   assert(q3.value() == 2 && q8.value() == 1 && q64.value() == 7 && q70.word(0) == 9 && q70.word(1) == 1);
   assert(d3b[0] == 0xF); d3b[0] = 0;
   // direct_commit path
@@ -78,18 +76,18 @@ int main() {
   dc[0] = 0;
   // fused single-lane narrow
   Wire<2> fq, fd(3), fi(0); RegLoop one;
-  one.add_lanes({{fq.data(), fd.data(), &rst, &en, fi.data(), 1u}});
+  one.add_lanes({{fq.data(), fd.data(), &rst, fi.data(), 1u}});
   auto &dco = one.direct_commit(); assert(fq.value() == 3 && dco[0] == 1);
 
   // ---- DelayLoop narrow + wide lanes, depth 3
-  Wire<1> drst(0), den(1);
+  Wire<1> drst(0);
   Wire<4> dq4, dd4(0), di4(0); Wire<65> dq65, dd65{0, 0}, di65{0, 0};
   DelayLoop dl;
-  dl.add_lanes({{dq4.data(), dd4.data(), &drst, &den, di4.data(), 3u, 1u},
-                {dq65.data(), dd65.data(), &drst, &den, di65.data(), 3u, 2u}});
+  dl.add_lanes({{dq4.data(), dd4.data(), &drst, di4.data(), 3u, 1u},
+                {dq65.data(), dd65.data(), &drst, di65.data(), 3u, 2u}});
   for (unsigned t = 1; t <= 8; ++t) {
     dd4 = Wire<4>(t); dd65 = Wire<65>{t, t & 1};
-    dl.compute(false); dl.commit(); dl.compute(true); dl.commit();
+    dl.compute(true); dl.commit();
     if (t > 3) {
       assert(dq4.value() == t - 2 || dq4.value() == t - 3);
     }

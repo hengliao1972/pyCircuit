@@ -7,14 +7,14 @@ module attributes {pyc.top = @RegFeedback, pyc.frontend.contract = "pycircuit"} 
     %next = pyc.wire {pyc.name = "held__next"} : i1
     %enable = pyc.constant 1 : i1
     %init = pyc.constant 0 : i1
-    %q = pyc.reg %clk, %rst, %enable, %next, %init : i1
+    %q = pyc.reg %clk, %rst, %next, %init : i1
     %held = pyc.alias %q {pyc.name = "held"} : i1
     %driver, %other_next = pyc.comb(%held, %next) : (i1, i1) -> (i1, i1) {
     ^bb0(%q_arg : i1, %d_arg : i1):
       %other = pyc.not %d_arg : i1
       pyc.yield %q_arg, %other : i1, i1
     }
-    %other_q = pyc.reg %clk, %rst, %enable, %other_next, %init : i1
+    %other_q = pyc.reg %clk, %rst, %other_next, %init : i1
     pyc.assign %next, %driver : i1
     return %held : i1
   }

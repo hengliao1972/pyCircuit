@@ -10,11 +10,23 @@ module attributes {pyc.top = @state_delay_tap_codegen,
                   pyc.struct.collections = "[]", pyc.value_params = [],
                   pyc.value_param_types = []} {
     %init = pyc.constant 0 : i8
-    %q0 = pyc.reg %clk, %rst, %en, %in, %init : i8
-    %q1 = pyc.reg %clk, %rst, %en, %q0, %init {pyc.name = "stage1"} : i8
-    %q2 = pyc.reg %clk, %rst, %en, %q1, %init {pyc.name = "stage2"} : i8
-    %q3 = pyc.reg %clk, %rst, %en, %q2, %init : i8
+    %q0_d = pyc.wire : i8
+    %q0 = pyc.reg %clk, %rst, %q0_d, %init : i8
+    %q1_d = pyc.wire : i8
+    %q1 = pyc.reg %clk, %rst, %q1_d, %init {pyc.name = "stage1"} : i8
+    %q2_d = pyc.wire : i8
+    %q2 = pyc.reg %clk, %rst, %q2_d, %init {pyc.name = "stage2"} : i8
+    %q3_d = pyc.wire : i8
+    %q3 = pyc.reg %clk, %rst, %q3_d, %init : i8
     %side = pyc.add %q1, %init : i8, i8 -> i8
+    %q0_h = pyc.mux %en, %in, %q0 : i1, i8, i8 -> i8
+    pyc.assign %q0_d, %q0_h : i8
+    %q1_h = pyc.mux %en, %q0, %q1 : i1, i8, i8 -> i8
+    pyc.assign %q1_d, %q1_h : i8
+    %q2_h = pyc.mux %en, %q1, %q2 : i1, i8, i8 -> i8
+    pyc.assign %q2_d, %q2_h : i8
+    %q3_h = pyc.mux %en, %q2, %q3 : i1, i8, i8 -> i8
+    pyc.assign %q3_d, %q3_h : i8
     func.return %side, %q3 : i8, i8
   }
 }

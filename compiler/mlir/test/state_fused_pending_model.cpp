@@ -43,8 +43,8 @@ struct Ref {
   std::uint64_t q_wide[2] = {0, 0};
   std::array<std::uint8_t, kBank> bank{};
 
-  // Applies one rising edge and returns the enable the phased lane saw.
-  bool edge(bool reset, bool reset2, bool en, bool en2, bool sel,
+  // Applies one rising edge.
+  void edge(bool reset, bool reset2, bool en, bool en2, bool sel,
             std::uint8_t a, std::uint8_t b, const std::uint64_t *w,
             std::uint64_t ks) {
     const bool qbOld = qb;
@@ -89,20 +89,18 @@ struct Ref {
         q_wide[1] = w[1];
       }
     }
-    return qbOld;
   }
 };
 
-[[noreturn]] void flagMismatch(unsigned cycle, unsigned i, bool got,
-                               bool exp) {
-  std::fprintf(stderr, "write-intent mismatch cycle %u %s: got %d exp %d\n",
-               cycle, kPaths[i], got ? 1 : 0, exp ? 1 : 0);
+[[noreturn]] void flagMismatch(unsigned cycle, unsigned i) {
+  std::fprintf(stderr, "write-intent mismatch cycle %u %s: got 0 exp 1\n",
+               cycle, kPaths[i]);
   std::abort();
 }
 
 // One simulation. Probes are bound before cycle `probeAt` (never when
 // kNever); once bound, every register's write-intent flag is checked after each
-// step against the software model for lanes whose storage is read
+// step: each clock edge is a write for lanes whose storage is read
 // post-transfer.
 std::uint64_t run(unsigned probeAt) {
     const pyc::cpp::Wire<8> Model::*const bankQ[kBank] = {
@@ -143,18 +141,7 @@ std::uint64_t run(unsigned probeAt) {
     lcg = lcg * 6364136223846793005ULL + 1442695040888963407ULL;
     const std::uint64_t ks = lcg;
 
-    const bool qbOld = ref.edge(reset, reset2, en, en2, sel, a, b, w, ks);
-    bool expected[kProbes];
-    const bool named[kNamed] = {
-        reset || en, reset || en, reset || en, reset || en,
-        reset || (en && sel), true, reset, reset || en,
-        reset2 || en2, reset2 || (en && sel), true, reset || qbOld,
-    };
-    for (unsigned i = 0; i < kNamed; ++i)
-      expected[i] = named[i];
-    for (unsigned k = 0; k < kBank; ++k)
-      expected[kNamed + k] =
-          (k >= kBank - 2 ? reset2 : reset) || ((ks >> k) & 1) != 0;
+    ref.edge(reset, reset2, en, en2, sel, a, b, w, ks);
 
     if (cycle == probeAt) {
       model.pyc_register_probes(probes, "dut");
@@ -212,8 +199,8 @@ std::uint64_t run(unsigned probeAt) {
     if (!bound)
       continue;
     for (unsigned i = 0; i < kProbes; ++i)
-      if (entry[i]->write_post_transfer && *entry[i]->write_valid != expected[i])
-        flagMismatch(cycle, i, *entry[i]->write_valid, expected[i]);
+      if (entry[i]->write_post_transfer && !*entry[i]->write_valid)
+        flagMismatch(cycle, i);
   }
   return checksum;
 }

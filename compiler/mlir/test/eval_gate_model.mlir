@@ -93,7 +93,7 @@ module attributes {pyc.top = @eval_gate_model,
       %r16 = pyc.xor %x, %y : i8, i8 -> i8
       pyc.yield %r16 : i8
     }
-    %q = pyc.reg %clk, %rst, %en, %c16, %init : i8
+    %q = pyc.reg %clk, %rst, %c16, %init : i8
     %c17 = pyc.comb(%q, %c16) : (i8, i8) -> i8 {
     ^bb0(%x: i8, %y: i8):
       %r17 = pyc.add %x, %y : i8, i8 -> i8
