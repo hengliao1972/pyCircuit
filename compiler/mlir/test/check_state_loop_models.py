@@ -27,7 +27,34 @@ FIXTURES = (
     ("state_fused_pending.mlir", "state_fused_pending_model.cpp"),
     # The same walk in a parent and in an instantiated child.
     ("state_fused_pending_hier.mlir", "state_fused_pending_hier_model.cpp"),
+    # Reset slow path: hoisted reset reads across fused/phased/delay loops,
+    # two reset signals, always-marked lanes, and quiet reset releases.
+    ("state_reset_hoist.mlir", "state_reset_hoist_model.cpp"),
 )
+
+
+def check_reset_hoist(text: str, source: str) -> None:
+    """Loop paths must not read reset per loop: one hoisted read per signal in
+    tick_sample drives reset/fast verbs and the fused reset mask."""
+    reads = re.findall(r"_pyc_rst_\d+ = (\w+)\.toBool\(\);", text)
+    if not reads:
+        raise AssertionError(f"{source}: reset signal not hoisted")
+    if re.search(r"\.compute\(", text):
+        raise AssertionError(f"{source}: loop compute still reads reset per loop")
+    if "fused_commit(_pyc_comb_dirty)" in text:
+        raise AssertionError(f"{source}: fused commit still reads reset per loop")
+    if re.search(r"reg_loop_\w+_phased", text):
+        for verb in ("compute_fast", "compute_reset"):
+            if not re.search(r"reg_loop_\w+\." + verb + r"\(", text):
+                raise AssertionError(f"{source}: missing reg loop {verb}")
+    if "DelayLoop " in text:
+        for verb in ("compute_fast", "compute_reset"):
+            if not re.search(r"delay_loop_\d+\." + verb + r"\(", text):
+                raise AssertionError(f"{source}: missing delay loop {verb}")
+    if "_pyc_fused_rst_mask_" in text:
+        for verb in ("fused_commit_fast", "fused_commit_reset"):
+            if verb + "(_pyc_comb_dirty)" not in text:
+                raise AssertionError(f"{source}: missing fused {verb}")
 
 
 def check_pending_walk(text: str, source: str) -> None:
@@ -81,19 +108,20 @@ def main() -> None:
                     raise AssertionError(f"{source} {mode}: loop lowering={looped}")
                 if mode == "loop":
                     check_pending_walk(text, source)
-                i = text.find("const bool _pyc_fused_ctl_0")
-                j = text.find("void step()")
+                    check_reset_hoist(text, source)
+                i = text.find("if (_pyc_fused_rise)")
+                j = text.find("void tick_commit()")
                 if mode == "loop" and i >= 0 and j > i:
                     # The fused commit must stay single-phase and table-
-                    # driven: direct_commit() with no per-lane emitted dirty
+                    # driven: direct_commit_fast() with no per-lane emitted dirty
                     # tests. A fused loop whose lanes feed no comb (all
                     # fanout retimed away) legitimately emits a bare
                     # direct_commit() — the empty wake table + apply() would
                     # be dead code — so only pair tables with .apply() when
                     # one is emitted.
                     seg = text[i:j]
-                    table_driven = "direct_commit()" in seg or \
-                            "fused_commit(_pyc_comb_dirty)" in seg
+                    table_driven = "direct_commit_fast()" in seg or \
+                            "fused_commit_fast(_pyc_comb_dirty)" in seg
                     if not table_driven or \
                             "_pyc_commit_changed_" in seg or \
                             ("FusedLaneWake<" in seg and ".apply(" not in seg):
