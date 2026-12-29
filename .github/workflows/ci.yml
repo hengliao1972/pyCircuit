@@ -310,6 +310,8 @@ jobs:
             bash compiler/mlir/test/const_fold_smoke.sh
           PYC_OPT="$PYC_TOOLCHAIN_ROOT/bin/pyc-opt" \
             bash compiler/mlir/test/eliminate_dead_state_smoke.sh
+          PYC_OPT="$PYC_TOOLCHAIN_ROOT/bin/pyc-opt" \
+            bash compiler/mlir/test/constant_state_smoke.sh
           PYCC="$PYC_TOOLCHAIN_ROOT/bin/pycc" \
             PYC_OPT="$PYC_TOOLCHAIN_ROOT/bin/pyc-opt" \
             PYC_GATE_SKIP_BUILD=1 \

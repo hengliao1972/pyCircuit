@@ -12,10 +12,14 @@
 
 #include "pyc/Dialect/PYC/PYCOps.h"
 
+#include "mlir/Analysis/DataFlow/ConstantPropagationAnalysis.h"
+#include "mlir/Analysis/DataFlow/DeadCodeAnalysis.h"
 #include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/IR/PatternMatch.h"
 #include "mlir/Pass/Pass.h"
+#include "mlir/Interfaces/SideEffectInterfaces.h"
+#include "llvm/ADT/STLExtras.h"
 
 using namespace mlir;
 
@@ -253,6 +257,71 @@ static Operation *buildSelect(OpBuilder &b, pyc::MuxOp at,
                                      vals);
 }
 
+using ConstantLattice = dataflow::Lattice<dataflow::ConstantValue>;
+
+struct StateConstants : dataflow::SparseConstantPropagation {
+  using SparseConstantPropagation::SparseConstantPropagation;
+
+  void visitOperation(Operation *op, ArrayRef<const ConstantLattice *> operands,
+                      ArrayRef<ConstantLattice *> results) override {
+    if (isa<pyc::RegOp, pyc::DelayLineOp>(op)) {
+      auto powerUp = IntegerAttr::get(op->getResult(0).getType(), 0);
+      propagateIfChanged(results[0], results[0]->join(dataflow::ConstantValue(
+                                         powerUp, op->getDialect())));
+      for (const ConstantLattice *data : operands.take_back(2))
+        join(results[0], *data);
+    } else if (isa<pyc::DelayTapOp>(op)) {
+      join(results[0], *operands[0]);
+    } else if (isa<pyc::WireOp>(op)) {
+      if (llvm::none_of(op->getUsers(), llvm::IsaPred<pyc::AssignOp>))
+        setAllToEntryStates(results);
+      for (Operation *user : op->getUsers())
+        if (auto assign = dyn_cast<pyc::AssignOp>(user))
+          join(results[0], *getLatticeElementFor(op, assign.getSrc()));
+    } else if (!isMemoryEffectFree(op)) {
+      setAllToEntryStates(results);
+    } else {
+      for (Value operand : op->getOperands())
+        if (Operation *source = operand.getDefiningOp())
+          for (Value input : source->getOperands())
+            getLatticeElementFor(op, input);
+      SparseConstantPropagation::visitOperation(op, operands, results);
+    }
+  }
+};
+
+static void foldConstantState(func::FuncOp function) {
+  DataFlowSolver solver;
+  solver.load<dataflow::DeadCodeAnalysis>();
+  solver.load<StateConstants>();
+  if (failed(solver.initializeAndRun(function)))
+    return;
+  SmallVector<std::pair<Value, IntegerAttr>> constants;
+  WalkResult solved = function.walk([&](Operation *op) {
+    for (Value result : op->getResults()) {
+      auto *state = solver.lookupState<ConstantLattice>(result);
+      if (!state || state->getValue().isUninitialized())
+        return WalkResult::interrupt();
+      Attribute value = state->getValue().getConstantValue();
+      if (value && !op->hasTrait<OpTrait::ConstantLike>())
+        constants.emplace_back(result, cast<IntegerAttr>(value));
+    }
+    return WalkResult::advance();
+  });
+  if (solved.wasInterrupted())
+    return;
+  for (auto [value, constant] : constants) {
+    OpBuilder builder(value.getDefiningOp());
+    value.replaceUsesWithIf(
+        builder.create<pyc::ConstantOp>(value.getLoc(), value.getType(),
+                                        constant),
+        [](OpOperand &use) {
+          return !isa<pyc::AliasOp, pyc::AssignOp, pyc::CombOp, pyc::DelayTapOp,
+                      pyc::ExtractOp, func::ReturnOp>(use.getOwner());
+        });
+  }
+}
+
 class SelectFoldPass
     : public PassWrapper<SelectFoldPass, OperationPass<func::FuncOp>> {
 public:
@@ -260,7 +329,8 @@ public:
 
   StringRef getArgument() const override { return "pyc-select-fold"; }
   StringRef getDescription() const override {
-    return "Fold mux spines into pyc.indexed_select / pyc.prio_select";
+    return "Fold mux spines into pyc.indexed_select / pyc.prio_select, then "
+           "fold state that powers up to zero and never changes";
   }
 
   void runOnOperation() override {
@@ -294,9 +364,8 @@ public:
       size_t n = spine.steps.size();
       SmallVector<size_t> cuts{0};
       for (size_t i = 1; i < n; ++i) {
-        Operation *parent = spine.steps[i - 1].mux;
-        if (llvm::any_of(spine.steps[i].mux.getResult().getUsers(),
-                         [&](Operation *u) { return u != parent; }))
+        Value step = spine.steps[i].mux.getResult();
+        if (!step.hasOneUse() || *step.user_begin() != spine.steps[i - 1].mux)
           cuts.push_back(i);
       }
       Value inner = spine.base;
@@ -346,6 +415,7 @@ public:
       for (Operation *op : selects)
         simplified |= simplifyShortedSelect(op, b);
     }
+    foldConstantState(f);
   }
 };
 

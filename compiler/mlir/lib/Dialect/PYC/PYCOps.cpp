@@ -410,7 +410,8 @@ OpFoldResult MuxOp::fold(FoldAdaptor adaptor) {
       return getB();
     return getA();
   }
-  if (getA() == getB())
+  if (getA() == getB() ||
+      (adaptor.getA() && adaptor.getA() == adaptor.getB()))
     return getA();
   return {};
 }

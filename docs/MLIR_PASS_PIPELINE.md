@@ -69,7 +69,8 @@ LSB）。因此 pycc 管线中没有 vector 专用 pass，`pyc-eliminate-wires` 
 
 PYC dialect folder 是常量语义的唯一来源：它折叠标量算术、位逻辑与比较。
 `pyc-comb-canonicalize` 不复制算术常量规则，只处理 mux / wire 等图结构。
-不会跨状态、实例边界或未知操作数推导常量。向量运算在发射期已拆成逐 lane
+不会跨实例边界或未知操作数推导常量。`pyc-check-clock-domains` 之后的
+`pyc-select-fold` 在折叠 mux 链之后，把上电为 0 且此后不变的状态折成常量。向量运算在发射期已拆成逐 lane
 标量 op，因此不存在 Vector 专用的折叠规则。
 
 ## 已注册但不在默认 pycc 管线中的 pass
