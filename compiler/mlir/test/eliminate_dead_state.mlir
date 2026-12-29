@@ -173,4 +173,13 @@ module {
     }
     func.return %c#0 : i1
   }
+
+  func.func @dead_mem_pyc_constant_false(%clk: !pyc.clock, %rst: !pyc.reset) {
+    %false = pyc.constant 0 : i1
+    %zero5 = pyc.constant 0 : i5
+    %zero32 = pyc.constant 0 : i32
+    %zero4 = pyc.constant 0 : i4
+    %r = "pyc.async_mem_nm"(%false, %zero5, %false, %zero5, %zero32, %zero4, %clk) {depth = 32 : i64, name = "mem_dead", rd_ports = 1 : i64, wr_ports = 1 : i64, operandSegmentSizes = array<i32: 1, 1, 1, 1, 1, 1, 1>} : (i1, i5, i1, i5, i32, i4, !pyc.clock) -> i32
+    func.return
+  }
 }

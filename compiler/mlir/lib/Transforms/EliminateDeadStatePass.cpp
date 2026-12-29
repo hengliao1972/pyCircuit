@@ -19,6 +19,8 @@ namespace pyc {
 namespace {
 
 static bool isConstantFalse(Value value) {
+  if (auto constant = value.getDefiningOp<pyc::ConstantOp>())
+    return constant.getValueAttr().getValue().isZero();
   auto constant = value.getDefiningOp<arith::ConstantOp>();
   auto bits = constant ? dyn_cast<IntegerAttr>(constant.getValue())
                        : IntegerAttr();

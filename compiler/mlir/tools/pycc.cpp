@@ -2443,6 +2443,7 @@ int main(int argc, char **argv) {
     pm.addNestedPass<func::FuncOp>(pyc::createEliminateWiresPass());
     pm.addNestedPass<func::FuncOp>(pyc::createSelectFoldPass());
     pm.addNestedPass<func::FuncOp>(pyc::createEliminateDeadStatePass());
+    pm.addPass(std::make_unique<CanonicalizeWorklistPass>());
     pm.addNestedPass<func::FuncOp>(pyc::createFuseCombPass());
   }
   pm.addPass(std::make_unique<CanonicalizeWorklistPass>());

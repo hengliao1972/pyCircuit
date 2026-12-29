@@ -106,6 +106,10 @@ check('pyc.comb' in b and 'pyc.and' in b and 'pyc.not' in b,
       f'observed_comb_keeps_results lost comb or results\n{b}')
 check('pyc.name = "keep_comb"' in b and '(i1) -> (i1, i1)' in b,
       f'observed_comb_keeps_results did not keep identity/results\n{b}')
+
+b = body('dead_mem_pyc_constant_false')
+check('pyc.async_mem_nm' not in b,
+      f'dead_mem_pyc_constant_false kept memory with zero pyc.constant wvalid\n{b}')
 PY
 
 echo "ok: eliminate_dead_state gate passed"
