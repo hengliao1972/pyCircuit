@@ -10,8 +10,30 @@ inputs:
 runs:
   using: composite
   steps:
+    # Keep the preinstalled Verilator when the runner already provides the
+    # requested version (self-hosted images), so jobs do not re-download the kit.
+    - name: Detect preinstalled Verilator
+      id: preinstalled
+      shell: bash
+      env:
+        VERILATOR_VERSION: ${{ inputs.version }}
+      run: |
+        set -euo pipefail
+        want="${VERILATOR_VERSION#v}"
+        have=""
+        if command -v verilator >/dev/null 2>&1; then
+          have="$(verilator --version | awk '{print $2; exit}')"
+        fi
+        if [[ "${have}" == "${want}" ]]; then
+          echo "Using preinstalled Verilator ${have}"
+          echo "present=true" >> "$GITHUB_OUTPUT"
+        else
+          echo "present=false" >> "$GITHUB_OUTPUT"
+        fi
+
     # Pure bash install (no Node action) so CI stays off deprecated Node.js 20 actions.
     - name: Install Verilator package
+      if: steps.preinstalled.outputs.present != 'true'
       shell: bash
       env:
         VERILATOR_VERSION: ${{ inputs.version }}

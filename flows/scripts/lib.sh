@@ -16,6 +16,53 @@ pyc_die() {
   exit 1
 }
 
+# Number of parallel case workers (default 1 = serial). Gate scripts accept
+# PYC_CASE_JOBS to run independent cases concurrently on multi-core runners.
+pyc_case_jobs() {
+  local jobs="${PYC_CASE_JOBS:-1}"
+  if ! [[ "${jobs}" =~ ^[0-9]+$ ]] || [[ "${jobs}" -lt 1 ]]; then
+    jobs=1
+  fi
+  echo "${jobs}"
+}
+
+# Run <fn> once per non-empty stdin line (the line is passed as $1), using up to
+# PYC_CASE_JOBS workers. Each call runs in its own subshell so a pyc_die inside
+# <fn> only fails that case; returns non-zero if any call failed.
+# With PYC_CASE_JOBS=1 the calls run serially in the current shell.
+pyc_parallel_for_each_line() {
+  local fn="$1"
+  local jobs
+  jobs="$(pyc_case_jobs)"
+  local line=""
+  local rc=0
+  if [[ "${jobs}" -le 1 ]]; then
+    while IFS= read -r line; do
+      [[ -n "${line}" ]] || continue
+      "${fn}" "${line}" || rc=1
+    done
+    return "${rc}"
+  fi
+
+  local pids=()
+  local running=0
+  while IFS= read -r line; do
+    [[ -n "${line}" ]] || continue
+    while [[ "${running}" -ge "${jobs}" ]]; do
+      sleep 0.2
+      running="$(jobs -rp | wc -l | tr -d ' ')"
+    done
+    "${fn}" "${line}" &
+    pids[${#pids[@]}]=$!
+    running=$((running + 1))
+  done
+  local pid=""
+  for pid in ${pids[@]+"${pids[@]}"}; do
+    wait "${pid}" || rc=1
+  done
+  return "${rc}"
+}
+
 pyc_toolchain_root() {
   if [[ -n "${PYC_TOOLCHAIN_ROOT:-}" && -d "${PYC_TOOLCHAIN_ROOT}" ]]; then
     echo "${PYC_TOOLCHAIN_ROOT}"

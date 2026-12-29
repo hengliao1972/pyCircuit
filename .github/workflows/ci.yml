@@ -20,6 +20,18 @@ env:
   VERILATOR_VERSION: "5.048"
   CMAKE_BUILD_TYPE: Release
   PYC_GATE_RUN_ID: ${{ github.run_id }}-${{ github.run_attempt }}
+  # Local self-hosted runners have ~40 cores; the gate scripts default to 4
+  # (sized for GitHub-hosted 4-core machines).
+  PYC_SIM_JOBS: "16"
+  PYC_EXAMPLE_JOBS: "16"
+  # The generated Verilator C++ compiles ~hour-long at -Os for big TBs (regfile);
+  # -O0 makes that compile seconds. The gate sims are short, so runtime cost is nil.
+  PYC_VERILATOR_CFLAGS: "-O0"
+  # Shared directory mounted into every local self-hosted runner container:
+  # build-linux publishes the toolchain/wheel here and the downstream jobs read
+  # them without the (slow) GitHub artifact round-trip. Hosted fallback still
+  # uses actions/upload-artifact + download-artifact.
+  PYC_SHARE_DIR: /pyc-ci-share
 
 jobs:
   # Skip the duplicate push run when the pushed branch has an open PR —
@@ -53,10 +65,51 @@ jobs:
             echo "should_run=true" >> "$GITHUB_OUTPUT"
           fi
 
-  lint:
-    name: "G0: Python Checks"
+  # Pick the runner for the remaining jobs: prefer the local self-hosted
+  # runners when at least one is online and idle, otherwise fall back to the
+  # GitHub-hosted runner. Requires the repo secret RUNNERS_READ_TOKEN
+  # (fine-grained PAT with Administration: read, or classic PAT with repo scope);
+  # when it is missing we fall back to ubuntu-latest so CI keeps working.
+  # Fork PRs always run on GitHub-hosted runners (untrusted code).
+  pick_runner:
+    name: "Route: Choose Runner"
     runs-on: ubuntu-latest
     needs: gate
+    if: needs.gate.outputs.should_run == 'true'
+    outputs:
+      runner: ${{ steps.pick.outputs.runner }}
+    steps:
+      - id: pick
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.RUNNERS_READ_TOKEN }}
+        run: |
+          set -uo pipefail
+          if [[ "${{ github.event_name }}" == "pull_request" && \
+                "${{ github.event.pull_request.head.repo.full_name }}" != "${{ github.repository }}" ]]; then
+            echo "fork PR: use GitHub-hosted runner"
+            echo "runner=ubuntu-latest" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          if [[ -z "${GH_TOKEN:-}" ]]; then
+            echo "::warning title=RUNNERS_READ_TOKEN missing::falling back to ubuntu-latest"
+            echo "runner=ubuntu-latest" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          idle=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runners?per_page=100" \
+            --jq '[.runners[] | select(.status == "online" and (.busy | not))] | length' 2>/dev/null || true)
+          idle=${idle:-0}
+          echo "online idle self-hosted runners: ${idle}"
+          if [[ "${idle}" -gt 0 ]]; then
+            echo "runner=self-hosted" >> "$GITHUB_OUTPUT"
+          else
+            echo "runner=ubuntu-latest" >> "$GITHUB_OUTPUT"
+          fi
+
+  lint:
+    name: "G0: Python Checks"
+    runs-on: ${{ needs.pick_runner.outputs.runner }}
+    needs: [gate, pick_runner]
     if: needs.gate.outputs.should_run == 'true'
     steps:
       - name: Checkout
@@ -99,8 +152,9 @@ jobs:
 
   build-linux:
     name: "G0: Build Toolchain (Linux)"
-    runs-on: ubuntu-24.04
-    needs: [gate, lint]
+    runs-on: ${{ needs.pick_runner.outputs.runner }}
+    # lint 与 build 无依赖，不再串行：runner 池 >= 2 时两者同时开跑。
+    needs: [gate, pick_runner]
     if: needs.gate.outputs.should_run == 'true'
     steps:
       - name: Checkout
@@ -145,7 +199,22 @@ jobs:
           wheel="$(basename dist/*.whl)"
           [[ "${wheel}" == pycircuit_hisi-*-py3-none-*.whl ]]
 
+      - name: Publish outputs to shared runner cache
+        if: needs.pick_runner.outputs.runner == 'self-hosted'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          # Drop stale run directories (keep the cache bounded).
+          find "${PYC_SHARE_DIR}" -mindepth 1 -maxdepth 1 -mtime +7 -exec rm -rf {} + || true
+          dst="${PYC_SHARE_DIR}/${PYC_GATE_RUN_ID}"
+          rm -rf "${dst}"
+          mkdir -p "${dst}"
+          cp -a .pycircuit_out/toolchain/install "${dst}/toolchain"
+          cp -a dist/*.whl "${dst}/"
+          touch "${dst}/READY"
+
       - name: Upload toolchain
+        if: needs.pick_runner.outputs.runner != 'self-hosted'
         uses: actions/upload-artifact@v7
         with:
           name: pyc-toolchain-linux
@@ -153,6 +222,7 @@ jobs:
           retention-days: 1
 
       - name: Upload wheel
+        if: needs.pick_runner.outputs.runner != 'self-hosted'
         uses: actions/upload-artifact@v7
         with:
           name: pyc-wheel-linux
@@ -161,8 +231,8 @@ jobs:
 
   gate-g1-linux:
     name: "G1: Examples + Semantic Gates (Linux)"
-    runs-on: ubuntu-24.04
-    needs: [gate, build-linux]
+    runs-on: ${{ needs.pick_runner.outputs.runner }}
+    needs: [gate, build-linux, pick_runner]
     if: needs.gate.outputs.should_run == 'true'
     timeout-minutes: 90
     steps:
@@ -185,7 +255,19 @@ jobs:
         with:
           version: ${{ env.VERILATOR_VERSION }}
 
+      - name: Restore toolchain from shared runner cache
+        if: needs.pick_runner.outputs.runner == 'self-hosted'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          src="${PYC_SHARE_DIR}/${PYC_GATE_RUN_ID}"
+          test -f "${src}/READY"
+          rm -rf .pycircuit_out/toolchain/install
+          mkdir -p .pycircuit_out/toolchain
+          cp -a "${src}/toolchain" .pycircuit_out/toolchain/install
+
       - name: Download toolchain
+        if: needs.pick_runner.outputs.runner != 'self-hosted'
         uses: actions/download-artifact@v8
         with:
           name: pyc-toolchain-linux
@@ -207,6 +289,9 @@ jobs:
       - name: Run G1 gates (examples + semantic regressions)
         id: g1
         shell: bash
+        env:
+          # Independent cases run concurrently (script needs pyCircuit's PYC_CASE_JOBS support).
+          PYC_CASE_JOBS: ${{ needs.pick_runner.outputs.runner == 'self-hosted' && '4' || '1' }}
         run: |
           set -euxo pipefail
           export PYC_TOOLCHAIN_ROOT="$PWD/.pycircuit_out/toolchain/install"
@@ -331,8 +416,8 @@ jobs:
 
   gate-g2-linux:
     name: "G2: Cross-backend Sims (Linux)"
-    runs-on: ubuntu-24.04
-    needs: [gate, build-linux]
+    runs-on: ${{ needs.pick_runner.outputs.runner }}
+    needs: [gate, build-linux, pick_runner]
     if: needs.gate.outputs.should_run == 'true'
     timeout-minutes: 120
     steps:
@@ -354,7 +439,19 @@ jobs:
         with:
           version: ${{ env.VERILATOR_VERSION }}
 
+      - name: Restore toolchain from shared runner cache
+        if: needs.pick_runner.outputs.runner == 'self-hosted'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          src="${PYC_SHARE_DIR}/${PYC_GATE_RUN_ID}"
+          test -f "${src}/READY"
+          rm -rf .pycircuit_out/toolchain/install
+          mkdir -p .pycircuit_out/toolchain
+          cp -a "${src}/toolchain" .pycircuit_out/toolchain/install
+
       - name: Download toolchain
+        if: needs.pick_runner.outputs.runner != 'self-hosted'
         uses: actions/download-artifact@v8
         with:
           name: pyc-toolchain-linux
@@ -376,6 +473,8 @@ jobs:
       - name: Run G2 gates (run_sims)
         id: g2
         shell: bash
+        env:
+          PYC_CASE_JOBS: ${{ needs.pick_runner.outputs.runner == 'self-hosted' && '4' || '1' }}
         run: |
           set -euxo pipefail
           export PYC_TOOLCHAIN_ROOT="$PWD/.pycircuit_out/toolchain/install"
@@ -409,8 +508,8 @@ jobs:
 
   wheel-linux:
     name: "G0: Wheel Smoke (Linux)"
-    runs-on: ubuntu-24.04
-    needs: [gate, build-linux]
+    runs-on: ${{ needs.pick_runner.outputs.runner }}
+    needs: [gate, build-linux, pick_runner]
     if: needs.gate.outputs.should_run == 'true'
     steps:
       - name: Checkout
@@ -431,7 +530,18 @@ jobs:
         with:
           version: ${{ env.VERILATOR_VERSION }}
 
+      - name: Restore wheel from shared runner cache
+        if: needs.pick_runner.outputs.runner == 'self-hosted'
+        shell: bash
+        run: |
+          set -euxo pipefail
+          src="${PYC_SHARE_DIR}/${PYC_GATE_RUN_ID}"
+          test -f "${src}/READY"
+          mkdir -p dist
+          cp -a "${src}"/*.whl dist/
+
       - name: Download wheel
+        if: needs.pick_runner.outputs.runner != 'self-hosted'
         uses: actions/download-artifact@v8
         with:
           name: pyc-wheel-linux

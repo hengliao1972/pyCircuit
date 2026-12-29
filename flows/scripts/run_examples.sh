@@ -42,25 +42,28 @@ if ! python3 "${PYC_ROOT_DIR}/flows/tools/check_api_hygiene.py" \
   fail=1
 fi
 
-while IFS=$'\t' read -r bn design _tb _cfg _tier; do
-  [[ -n "${bn}" ]] || continue
+# One example from the discovery TSV line (bn, design, ...): emit .pyc from
+# Python and compile it to C++ via pycc. Returns non-zero on failure.
+run_example_emit_compile() {
+  local line="$1"
+  local bn="" design=""
+  IFS=$'\t' read -r bn design _tb _cfg _tier <<< "${line}"
+  [[ -n "${bn}" ]] || return 0
 
-  count=$((count+1))
-  out_root="$(pyc_out_root)/example-smoke/${bn}"
+  local out_root="$(pyc_out_root)/example-smoke/${bn}"
   rm -rf "${out_root}" >/dev/null 2>&1 || true
   mkdir -p "${out_root}"
-  pyc_file="${out_root}/${bn}.pyc"
-  cpp_dir="${out_root}/cpp"
+  local pyc_file="${out_root}/${bn}.pyc"
+  local cpp_dir="${out_root}/cpp"
 
-  pyc_log "[${count}] emit ${bn}"
+  pyc_log "emit ${bn}"
   if ! PYTHONPATH="${PYTHONPATH_VAL}" python3 -m pycircuit.cli emit "${design}" -o "${pyc_file}"; then
     pyc_warn "emit failed: ${bn}"
-    fail=1
-    continue
+    return 1
   fi
 
   if [[ "${bn}" == "bundle_probe_expand" ]]; then
-    pyc_log "[${count}] check M4 hardened layout metadata ${bn}"
+    pyc_log "check M4 hardened layout metadata ${bn}"
     if ! PYC_FILE="${pyc_file}" python3 - <<'PY'
 import json
 import os
@@ -117,29 +120,32 @@ print("ok: hardened layout metadata present and stable")
 PY
     then
       pyc_warn "M4 hardened layout metadata check failed: ${bn}"
-      fail=1
-      continue
+      return 1
     fi
   fi
 
-  pyc_log "[${count}] compile(cpp) ${bn}"
+  pyc_log "compile(cpp) ${bn}"
   if ! "${PYCC}" "${pyc_file}" \
       --emit=cpp \
       --cpp-split=module \
       --out-dir="${cpp_dir}" \
       --logic-depth="${PYC_EXAMPLE_LOGIC_DEPTH:-256}"; then
     pyc_warn "pycc failed: ${bn}"
-    fail=1
-    continue
+    return 1
   fi
 
   # Basic artifact check.
   if [[ ! -f "${cpp_dir}/cpp_compile_manifest.json" ]]; then
     pyc_warn "missing cpp_compile_manifest.json: ${bn}"
-    fail=1
+    return 1
   fi
+  return 0
+}
 
-done < <(python3 "${DISCOVER}" --root "${EX_DIR}" --tier all --format tsv)
+if ! python3 "${DISCOVER}" --root "${EX_DIR}" --tier all --format tsv \
+    | pyc_parallel_for_each_line run_example_emit_compile; then
+  fail=1
+fi
 
 # Project build flow smoke checks (multi-.pyc + parallel pycc + CMake/Ninja).
 for bex in counter ext_dct8 huge_hierarchy_stress boundary_value_ports bundle_probe_expand trace_dsl_smoke; do
