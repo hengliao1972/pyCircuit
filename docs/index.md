@@ -3,7 +3,7 @@
 pyCircuit is a Python-based hardware construction DSL that compiles to MLIR and
 emits:
 
-- **C++ functional simulation** (module instances become SimObjects with `tick_sample()` / `tick_commit()`)
+- **C++ functional simulation** (module instances become SimObjects with private tick sweeps behind `eval()` / `step()`)
 - **Verilog** (for RTL integration and Verilator)
 
 pyc4.0 is a hard-break release focused on **ultra-large designs**, scalable DFX,

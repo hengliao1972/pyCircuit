@@ -3361,3 +3361,67 @@ contract.
   `pyc.async_mem_nm` with one read port.
 - Large inline init grows generated sources; the async primitive keeps
   `INIT_MEMH` for external images.
+
+## Decision 0150: Generated modules expose `eval()` + `step()`; the sequential sweeps become private
+
+**Status:** Accepted
+
+**Context / Goal**
+The generated module surface exposed `tick_sample()` / `tick_commit()` (and
+`tick_fall()` from the step model) as public verbs, so every parent and every
+hand-written driver had to call the sequential sweeps in the right phase and
+parents carried two extra cross-class call forms per child per phase. Decision
+0150 was originally drafted against the edge-driven model, where `eval()`
+classified the clock and ran the sweeps itself; the merged step model (#188,
+#190) instead owns the cadence in a single `step()` entry and the sequential
+primitives no longer detect clock levels themselves. The remaining contract is
+that the sequential sweeps are private implementation details of the module.
+
+**Decision (strong constraint / required changes)**
+- A generated module's public surface is `eval()` (combinational settle, used
+  by combinational checks and the parent's combinational eval cache) and
+  `step()` (the single full-cycle driver from #188: `eval()`, `tick_sample()`,
+  `tick_commit()`, `eval()`, then `tick_fall()` + `eval()` when the module
+  contains a clocked ext module).
+- `tick_sample()`, `tick_commit()` and `tick_fall()` are private. A generated
+  module declares `friend struct pyc::cpp::ChildAccess`; the template helpers
+  `ChildAccess::tick(child)` (sample + commit) and
+  `ChildAccess::tick_fall(child)` are the only cross-module sequence entry
+  points.
+- Parent sampling sweep (private `tick_sample()`): snapshot every child's input
+  ports; clocked ext children also receive their rising clock level and
+  `tick_sample()`. Generated children are not ticked in this sweep.
+- Parent commit sweep (private `tick_commit()`): ext children receive their
+  `tick_commit()`; every stateful generated child is fired with one
+  `ChildAccess::tick(*child)` call; comb-only children are not fired. All child
+  input snapshots are taken before any child can commit, preserving the
+  sample-before-publish barrier across the hierarchy.
+- Parent fall sweep (private `tick_fall()`): clocked ext children are driven to
+  the falling half directly; generated children with `_pyc_has_fall` are
+  recursed into through `ChildAccess::tick_fall`.
+- The root driver (`pyc_tb.hpp` Testbench) detects `step()` and calls it once
+  per period (two time units per period, unchanged). The `tick_posedge()` /
+  `tick_negedge()` trait surface and the `maybe_tick_*` helpers are removed;
+  the non-step fallback only toggles clocks around `eval()`.
+- Ext modules keep the user-facing three-verb ABI unchanged: the parent calls
+  `eval()` / `tick_sample()` / `tick_commit()` per half-phase as before
+  (last_clk discipline preserved). Leaf runtime components (registers, delay
+  lines, loops, FIFOs, memories, CDC) also keep their three-verb protocol; they
+  are runtime-internal and driven by the generated sweeps.
+- No compatibility alias: the public tick verbs disappear from generated
+  modules in the pyc4.0 hard break (Decision 0001). Hand-written drivers use
+  `eval()` for combinational checks and `step()` for full cycles.
+
+**Implications**
+- Per-child call forms drop from three public verbs (`tick_sample()`,
+  `tick_commit()`, `eval()`) to two (`eval()` and the single private-sweep
+  helper `ChildAccess::tick`); a parent no longer calls a child's sampling and
+  commit sweeps as two separate cross-class verbs.
+- The fall sweep stays a single root-driven recursive pass after the final
+  `eval()` (the nested clocked-ext ordering of #190), now reached through
+  `ChildAccess::tick_fall`.
+- The two-phase barrier, the instance eval cache invalidation and the `step()`
+  cycle semantics of #188/#190 are unchanged.
+- Drivers and white-box test gates use `eval()` where they previously called
+  the public tick verbs; testbench code no longer carries split posedge/negedge
+  trait branches.

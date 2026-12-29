@@ -46,17 +46,23 @@ if block is None:
 body = block.group(1)
 expected = {"u_child0__inst": 4, "u_child1__inst": 4, "u_comb__inst": 2}
 for key, want in expected.items():
-    if body.count("%s->tick_sample();" % key) != 1:
-        raise SystemExit("child %s tick call missing" % key)
     copies = len(re.findall(r"%s->\w+ = " % re.escape(key), body))
     if copies != want:
         raise SystemExit("child %s copies=%d expected=%d" % (key, copies, want))
-if body.count("tick_sample()") != len(expected):
-    raise SystemExit("tick calls %d != children %d"
-                     % (body.count("tick_sample()"), len(expected)))
 if "tick_input" in body or "if (" in body:
     raise SystemExit("tick_part_0 still contains polls")
-print("child_blocks=%d unconditional" % len(expected))
+fire = re.search(r"inline void fire_part_0\(\) \{\n(.*?)\n  \}", text, re.S)
+if fire is None:
+    raise SystemExit("missing fire_part_0")
+fbody = fire.group(1)
+for key in ("u_child0__inst", "u_child1__inst"):
+    if fbody.count("ChildAccess::tick(*%s);" % key) != 1:
+        raise SystemExit("child %s fire call missing" % key)
+if "u_comb__inst" in fbody:
+    raise SystemExit("comb-only child must not be fired")
+if "if (" in fbody:
+    raise SystemExit("fire_part_0 contains branches")
+print("child_blocks=%d unconditional fire" % len(expected))
 PY
 
 CC_FLAGS=(-std=c++17 -O0)

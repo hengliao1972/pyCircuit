@@ -172,10 +172,7 @@ cat >"${primitive_dir}/driver.cpp" <<'CPP'
 int main() {
   pyc::gen::comb_dirty_primitives dut;
   auto step = [&]() {
-    dut.eval();
-    dut.tick_sample();
-    dut.tick_commit();
-    dut.eval();
+    dut.step();
   };
   dut.rst = pyc::cpp::Wire<1>(0);
   dut.data = pyc::cpp::Wire<8>(7);

@@ -6,8 +6,9 @@ pyCircuit 的 C++ 仿真引擎采用 **静态编译-直接执行 (Compiled-Code 
 而非传统 Verilog/VHDL 仿真器常用的 **事件驱动 (Event-Driven Simulation)** 模型。
 
 整个 RTL 设计被编译为一个 **单一 C++ 结构体**，内含所有信号（`Wire<N>`）、
-寄存器实例（`pyc_reg`）以及组合逻辑求值函数（`eval()`/`tick_sample()`）。
-仿真通过反复调用这些方法来推进时钟周期，在主机 CPU 上直接执行原生 C++ 代码。
+寄存器实例（`pyc_reg`），以及组合求值入口 `eval()` 与单周期入口 `step()`。
+`step()` 完成一次完整周期（`eval()` → 私有 `tick_sample()`/`tick_commit()` 扫 →
+`eval()`；时钟 ext 的下降半沿由私有 `tick_fall()` 处理），由测试驱动按周期调用。
 
 ```
 ┌─────────────────────────────────────────────────────────┐
@@ -21,7 +22,7 @@ pyCircuit 的 C++ 仿真引擎采用 **静态编译-直接执行 (Compiled-Code 
 │    时钟管理 / reset 协议 / VCD 波形 / 二进制 Trace        │
 ├─────────────────────────────────────────────────────────┤
 │  生成的 DUT 结构体 (*_gen.hpp)                           │
-│    Wire<N> 信号成员 / eval() / tick_sample()             │
+│    Wire<N> 信号成员 / eval() / step()（tick 扫为私有实现）  │
 ├─────────────────────────────────────────────────────────┤
 │  运行时库 (pyc_bits.hpp, pyc_primitives.hpp, ...)        │
 │    Wire<N> 位向量 / pyc_reg / pyc_fifo / pyc_sync_mem   │
@@ -72,15 +73,15 @@ class pyc_reg {
 
 ```
 ┌───────────────────────────────────────────────────────────────┐
-│  Testbench::step()  [pyc_tb.hpp:130]                          │
+│  Testbench::step()  [pyc_tb.hpp]                              │
 │                                                               │
-│  1. eval()           — 组合逻辑前向求值（输入→输出）           │
-│  2. clock toggle     — 翻转时钟信号                           │
-│  3. tick_sample()    — 时序逻辑更新                           │
-│     3a. tick_sample() × 所有寄存器  — 计算下一状态            │
-│     3b. tick_commit()  × 所有寄存器  — 原子写入                │
-│  4. eval()           — 组合逻辑重新稳定（反映新寄存器值）      │
-│  5. VCD dump (可选)                                           │
+│  1. step()           — 一个完整周期（单次调用）                │
+│     1a. eval()                — 组合前向求值（输入→输出）      │
+│     1b. tick_sample()  × 所有时序原语 — 计算下一状态（私有）   │
+│     1c. tick_commit()  × 所有时序原语 — 原子写入（私有）       │
+│     1d. eval()                — 组合重新稳定                   │
+│     1e. tick_fall() + eval()  — 时钟 ext 下降半沿（如有，私有）│
+│  2. VCD dump (可选)                                           │
 └───────────────────────────────────────────────────────────────┘
 ```
 
