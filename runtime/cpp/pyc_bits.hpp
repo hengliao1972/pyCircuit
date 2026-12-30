@@ -19,6 +19,12 @@
 #error "pyc runtime assumes a little-endian host (raw word reinterpretation)"
 #endif
 
+#if defined(__GNUC__) || defined(__clang__)
+#define PYC_UNLIKELY(x) (__builtin_expect(!!(x), 0))
+#else
+#define PYC_UNLIKELY(x) (!!(x))
+#endif
+
 #if defined(__aarch64__) || defined(_M_ARM64)
 #include <arm_neon.h>
 #define PYC_SIMD_NEON 1

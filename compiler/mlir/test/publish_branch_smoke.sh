@@ -61,7 +61,7 @@ CPP
   "${OUT}/fanout/driver.cpp" -o "${OUT}/run_fanout"
 "${OUT}/run_fanout"
 fanout="${OUT}/fanout/fanout.cpp"
-require 'if (pyc_comb_6 != pyc_xor_75) {' "${fanout}" \
+require 'if (PYC_UNLIKELY(pyc_comb_6 != pyc_xor_75)) {' "${fanout}" \
   "multi-word fanout publish did not take the branch form"
 require '_pyc_comb_dirty.markWordUnchecked(_pyc_w, _pyc_m);' "${fanout}" \
   "branch form still masks the fanout mark"
@@ -71,7 +71,7 @@ reject '_pyc_comb_dirty.markWordUnchecked(_pyc_w, _pyc_m & _pyc_ch);' "${fanout}
   --cpp-publish-branch-threshold=0 -o "${OUT}/fanout/default.cpp"
 require '_pyc_comb_dirty.markWordUnchecked(_pyc_w, _pyc_m & _pyc_ch);' \
   "${OUT}/fanout/default.cpp" "threshold=0 publish lost its branchless mark"
-reject 'if (pyc_comb_6 != pyc_xor_75) {' "${OUT}/fanout/default.cpp" \
+reject 'if (PYC_UNLIKELY(pyc_comb_6 != pyc_xor_75)) {' "${OUT}/fanout/default.cpp" \
   "threshold=0 publish unexpectedly took the branch form"
 
 # Lane and pending marks: the branch form guards both lane-to-pending arms,
@@ -81,7 +81,7 @@ mkdir -p "${OUT}/state"
 "${PYCC}" "${OUT}/comb_dirty_state.pyc" --emit=cpp \
   -o "${OUT}/state/comb_dirty_state.cpp"
 state_cpp="${OUT}/state/comb_dirty_state.cpp"
-require 'if (pyc_comb_4 != pyc_mux_7) {' "${state_cpp}" \
+require 'if (PYC_UNLIKELY(pyc_comb_4 != pyc_mux_7)) {' "${state_cpp}" \
   "lane mark publish did not take the branch form"
 require '_pyc_lane_marks_1[0u] |= 0x1ull;' "${state_cpp}" \
   "branch form dropped the lane mark"

@@ -1325,7 +1325,7 @@ static void emitCombResultPublish(
   }
   if (branchThreshold != 0 && markCount >= branchThreshold) {
     // Branch publish: skip every mark update when the result is unchanged.
-    os << "    if (" << resultName << " != " << candName << ") {\n";
+    os << "    if (PYC_UNLIKELY(" << resultName << " != " << candName << ")) {\n";
     os << "      " << resultName << " = " << candName << ";\n";
     emitMetadataCombFanout(result, os, schedule, combIndices, nt, "      ", false);
     if (laneMarks)
