@@ -4776,6 +4776,22 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   };
 
   os << "  void eval() {\n";
+  // A delay tap is state: its wire must carry the value of the last commit
+  // even when nothing else is dirty and the gate returns early below. The
+  // op also appears in the scheduled body, where the refresh is a no-op
+  // copy of the same value.
+  if (evalGateOn) {
+    for (auto tap : delayTaps) {
+      auto delay = tap.getLine().getDefiningOp<pyc::DelayLineOp>();
+      auto depth = tap.getDepth();
+      if (!delay || !depth)
+        return tap.emitError("invalid delay tap source or depth");
+      os << "    " << nt.get(tap.getTap()) << " = "
+         << delayTapReadExpr(delay, static_cast<unsigned>(*depth), nt,
+                             delayLoopLines)
+         << ";\n";
+    }
+  }
   if (evalGateOn) {
     os << "    const std::uint64_t _pyc_eval_gate_miss = !_pyc_eval_gate_valid | !_pyc_comb_dirty.empty()";
     for (unsigned argIndex : evalGateArgs)

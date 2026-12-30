@@ -335,6 +335,8 @@ jobs:
           PYCC="$PYC_TOOLCHAIN_ROOT/bin/pycc" \
             bash compiler/mlir/test/comb_false_cycle_smoke.sh
           PYCC="$PYC_TOOLCHAIN_ROOT/bin/pycc" \
+            bash compiler/mlir/test/delay_tap_gate_smoke.sh
+          PYCC="$PYC_TOOLCHAIN_ROOT/bin/pycc" \
             bash compiler/mlir/test/tick_nopoll_smoke.sh
           PYCC="$PYC_TOOLCHAIN_ROOT/bin/pycc" \
             bash compiler/mlir/test/instance_vector_cache_smoke.sh
