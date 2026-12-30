@@ -600,6 +600,62 @@ static std::string delayTapReadExpr(
   return inst + "->tap(" + std::to_string(depth) + "u)";
 }
 
+// Initialiser expression for an integer constant op: a Wire<N> constructed
+// from its little-endian 64-bit words, e.g. pyc::cpp::Wire<8>({0x7ull}).
+// Empty if op is not a supported integer constant. The same text serves as
+// the default member initialiser of a top-level constant and as the
+// right-hand side of a constant assignment inside a comb.
+static std::string constantInitExpr(Operation &op) {
+  std::string expr;
+  llvm::raw_string_ostream e(expr);
+  if (auto c = dyn_cast<arith::ConstantOp>(op)) {
+    auto value = dyn_cast<IntegerAttr>(c.getValue());
+    unsigned w = bitWidth(c.getType());
+    if (!value || w == 0)
+      return {};
+    const llvm::APInt &bits = value.getValue();
+    unsigned words = (w + 63u) / 64u;
+    if (words == 1) {
+      e << "pyc::cpp::Wire<" << w << ">(0x"
+        << llvm::utohexstr(bits.extractBitsAsZExtValue(w, 0u)) << "ull)";
+      return expr;
+    }
+    e << "pyc::cpp::Wire<" << w << ">({";
+    for (unsigned i = 0; i < words; ++i) {
+      if (i)
+        e << ", ";
+      e << "0x"
+        << llvm::utohexstr(bits.extractBitsAsZExtValue(
+               std::min(64u, w - i * 64u), i * 64u))
+        << "ull";
+    }
+    e << "})";
+    return expr;
+  }
+  if (auto c = dyn_cast<pyc::ConstantOp>(op)) {
+    unsigned w = bitWidth(c.getType());
+    if (w == 0)
+      return {};
+    auto v = c.getValueAttr().getValue();
+    unsigned words = (w + 63u) / 64u;
+    if (words == 1) {
+      e << "pyc::cpp::Wire<" << w << ">(0x"
+        << llvm::utohexstr(v.getRawData()[0]) << "ull)";
+      return expr;
+    }
+    e << "pyc::cpp::Wire<" << w << ">({";
+    for (unsigned i = 0; i < words; i++) {
+      if (i)
+        e << ", ";
+      std::uint64_t word = v.getRawData()[i];
+      e << "0x" << llvm::utohexstr(word) << "ull";
+    }
+    e << "})";
+    return expr;
+  }
+  return {};
+}
+
 static LogicalResult emitCombAssign(Operation &op, llvm::raw_ostream &os, NameTable &nt,
                                     CppEmitterPlacementState *ps = nullptr,
                                     const llvm::DenseMap<int64_t, llvm::SmallVector<pyc::DelayLineOp>> *delayLoopLines = nullptr,
@@ -609,58 +665,20 @@ static LogicalResult emitCombAssign(Operation &op, llvm::raw_ostream &os, NameTa
       (void)ps->emitLocalDeclIfNeeded(v, v.getType(), nt.get(v), os);
   }
   if (auto c = dyn_cast<arith::ConstantOp>(op)) {
-    auto value = dyn_cast<IntegerAttr>(c.getValue());
-    unsigned w = bitWidth(c.getType());
-    if (!value || w == 0)
+    std::string init = constantInitExpr(op);
+    if (init.empty())
       return c.emitError(
           "C++ emitter only supports integer arith.constant values");
-    const llvm::APInt &bits = value.getValue();
-    unsigned words = (w + 63u) / 64u;
     assignExpr(c.getResult(), c.getType(), os, nt,
-               [&](llvm::raw_ostream &e) {
-                 if (words == 1) {
-                   e << "pyc::cpp::Wire<" << w << ">(0x"
-                     << llvm::utohexstr(bits.extractBitsAsZExtValue(w, 0u))
-                     << "ull)";
-                   return;
-                 }
-                 e << "pyc::cpp::Wire<" << w << ">({";
-                 for (unsigned i = 0; i < words; ++i) {
-                   if (i)
-                     e << ", ";
-                   e << "0x"
-                     << llvm::utohexstr(bits.extractBitsAsZExtValue(
-                            std::min(64u, w - i * 64u), i * 64u))
-                     << "ull";
-                 }
-                 e << "})";
-               },
-               ps);
+               [&](llvm::raw_ostream &e) { e << init; }, ps);
     return success();
   }
   if (auto c = dyn_cast<pyc::ConstantOp>(op)) {
-    unsigned w = bitWidth(c.getType());
-    if (w == 0)
+    std::string init = constantInitExpr(op);
+    if (init.empty())
       return c.emitError("invalid constant width");
-    auto v = c.getValueAttr().getValue();
-    unsigned words = (w + 63u) / 64u;
     assignExpr(c.getResult(), c.getType(), os, nt,
-               [&](llvm::raw_ostream &e) {
-                 if (words == 1) {
-                   e << "pyc::cpp::Wire<" << w << ">(0x"
-                     << llvm::utohexstr(v.getRawData()[0]) << "ull)";
-                   return;
-                 }
-                 e << "pyc::cpp::Wire<" << w << ">({";
-                 for (unsigned i = 0; i < words; i++) {
-                   if (i)
-                     e << ", ";
-                   std::uint64_t word = v.getRawData()[i];
-                   e << "0x" << llvm::utohexstr(word) << "ull";
-                 }
-                 e << "})";
-               },
-               ps);
+               [&](llvm::raw_ostream &e) { e << init; }, ps);
     return success();
   }
   if (auto a = dyn_cast<pyc::AliasOp>(op)) {
@@ -1189,9 +1207,52 @@ static void emitCombRunDispatch(llvm::ArrayRef<unsigned> combIndices,
   os << indent << "}\n";
 }
 
+// The single pyc.assign driver of a pyc.wire, or nullptr when the wire has no
+// driver or more than one (the scheduler cannot order a multiply-driven wire
+// either, so such an input stays polled).
+static Operation *getWireDriver(Value wire) {
+  Operation *driver = nullptr;
+  for (OpOperand &use : wire.getUses()) {
+    auto assign = dyn_cast<pyc::AssignOp>(use.getOwner());
+    if (!assign || use.getOperandNumber() != 0)
+      continue;
+    if (driver)
+      return nullptr;
+    driver = assign.getSrc().getDefiningOp();
+  }
+  return driver;
+}
+
+// A comb input whose changes always reach the reader as a dirty mark, so the
+// reader never has to compare the input itself.
+//
+// Results of change-schedule nodes qualify directly.  A pyc.wire qualifies
+// through its single driver: the dependency graph carries the WireDriver
+// edge, so the driver's result publish marks every comb that reads the wire,
+// and the pyc.assign that copies the new value into the wire is a plain
+// top-level statement of the same pass.  Without this a partition that reads
+// a wire left over from fusion (its driver sits after the reader, so SSA
+// dominance keeps it from being eliminated) is polled on every scheduler
+// iteration, which turns the whole merged cone into unconditionally executed
+// code however rarely the wire changes.
+//
+// Only one level is followed on purpose.  A wire driven by another wire, by
+// a port, or by anything that is not a change-schedule node stays polled:
+// this predicate may only ever drop a poll when a dirty mark is guaranteed
+// to replace it.
+static bool isDirtyDrivenCombInput(Value input) {
+  if (isDirtyDrivenInput(input))
+    return true;
+  Operation *def = input.getDefiningOp();
+  if (!def || !isa<pyc::WireOp>(def))
+    return false;
+  Operation *driver = getWireDriver(input);
+  return driver && isChangeScheduleNode(driver);
+}
+
 static bool hasDirtyPolledBoundaryInput(pyc::CombOp comb) {
   return llvm::any_of(comb.getInputs(), [](Value input) {
-    return !isDirtyDrivenInput(input);
+    return !isDirtyDrivenCombInput(input);
   });
 }
 
@@ -1205,16 +1266,59 @@ static bool isPlainEmittedName(llvm::StringRef name) {
          });
 }
 
+// True when a comb's body is the identity map: every yielded value is one of
+// the block arguments. Such a comb has no logic to skip, and each of its
+// result publishes already compares a result against the very port an input
+// guard would compare, so a guard could only repeat work. Port relay latches
+// built by the fuse-comb pass fall in this class.
+static bool isIdentityComb(pyc::CombOp comb) {
+  if (comb.getBody().empty())
+    return false;
+  Block &b = comb.getBody().front();
+  if (b.getNumArguments() != comb.getNumOperands())
+    return false;
+  auto y = dyn_cast_or_null<pyc::YieldOp>(b.getTerminator());
+  if (!y || y.getNumOperands() != comb.getNumResults())
+    return false;
+  for (Value v : y.getOperands()) {
+    auto arg = dyn_cast<BlockArgument>(v);
+    if (!arg || arg.getOwner() != &b)
+      return false;
+  }
+  return true;
+}
+
+// Indices of a comb's external inputs that need a change snapshot. Shared by
+// the snapshot declarations and the guard so the two never disagree. An
+// identity comb needs no snapshots: it has no guard to consume them.
+static llvm::SmallVector<unsigned> polledCombInputs(pyc::CombOp comb) {
+  llvm::SmallVector<unsigned> polled;
+  if (isIdentityComb(comb))
+    return polled;
+  for (auto [inputIndex, input] : llvm::enumerate(comb.getInputs()))
+    if (!isDirtyDrivenCombInput(input))
+      polled.push_back(inputIndex);
+  return polled;
+}
+
 // Emit a call to eval_comb_<idx> guarded by the dirty bit and its boundary
 // input snapshots, so an unchanged comb never enters the body.
 static void emitGuardedCombCall(pyc::CombOp comb, unsigned idx,
                                 llvm::StringRef indent, llvm::raw_ostream &os,
-                                NameTable &nt) {
+                                NameTable &nt, bool combStats) {
+  if (isIdentityComb(comb)) {
+    // Identity comb: the publishes are the change detector, so an input
+    // guard would only repeat their compares. Still consume the dirty bit.
+    os << indent << "(void)_pyc_comb_dirty.take(" << idx << "u);\n";
+    if (combStats)
+      os << indent << "(void)++_pyc_comb_stat_evals[" << idx << "];\n";
+    os << indent << "eval_comb_" << idx << "();\n";
+    return;
+  }
   llvm::SmallVector<std::pair<unsigned, Value>> boundary;
   bool allPlain = true;
-  for (auto [inputIndex, input] : llvm::enumerate(comb.getInputs())) {
-    if (isDirtyDrivenInput(input))
-      continue;
+  for (unsigned inputIndex : polledCombInputs(comb)) {
+    Value input = comb.getInputs()[inputIndex];
     boundary.emplace_back(inputIndex, input);
     allPlain &= isPlainEmittedName(nt.get(input));
   }
@@ -1237,6 +1341,14 @@ static void emitGuardedCombCall(pyc::CombOp comb, unsigned idx,
          << nt.get(input) << ";\n";
     os << indent << "    eval_comb_" << idx << "();\n";
     os << indent << "  }\n";
+    if (combStats) {
+      // Diagnostic builds only (--comb-stats): a call that changed
+      // nothing is a wasted wake.
+      os << indent << "  _pyc_comb_stat_evals[" << idx
+         << "] += _pyc_comb_guard != 0;\n";
+      os << indent << "  _pyc_comb_stat_wake_only[" << idx
+         << "] += _pyc_comb_guard == 0;\n";
+    }
     os << indent << "}\n";
     return;
   }
@@ -1258,8 +1370,14 @@ static void emitGuardedCombCall(pyc::CombOp comb, unsigned idx,
     os << indent << "  }\n";
   }
   os << indent << "  if (_pyc_comb_inputs_changed) {\n";
+  if (combStats)
+    os << indent << "    ++_pyc_comb_stat_evals[" << idx << "];\n";
   os << indent << "    eval_comb_" << idx << "();\n";
-  os << indent << "  }\n";
+  os << indent << "  }";
+  if (combStats)
+    os << " else\n"
+       << indent << "    ++_pyc_comb_stat_wake_only[" << idx << "];";
+  os << "\n";
   os << indent << "}\n";
 }
 
@@ -1612,6 +1730,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   struct Decl {
     std::string name;
     Type ty;
+    std::string init;  // non-empty only for top-level constants
   };
   std::vector<Decl> decls;
   decls.reserve(256);
@@ -1619,12 +1738,25 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     for (Value r : op->getResults()) {
       if (getValueCppStorage(r) != CppStorageKind::Struct)
         continue;
-      decls.push_back(Decl{nt.get(r), r.getType()});
+      std::string init;
+      // A top-level constant never changes, so it is initialised here, once,
+      // at construction, and nothing in eval() assigns it. Readers that take
+      // its address before the first eval() (reg loops) see the value rather
+      // than a zero-initialised Wire.
+      if (isa<pyc::ConstantOp, arith::ConstantOp>(op))
+        init = constantInitExpr(*op);
+      decls.push_back(Decl{nt.get(r), r.getType(), std::move(init)});
     }
   });
   std::sort(decls.begin(), decls.end(), [](const Decl &a, const Decl &b) { return a.name < b.name; });
-  for (const Decl &d : decls)
-    os << "  " << cppType(d.ty) << " " << d.name << "{};\n";
+  for (const Decl &d : decls) {
+    os << "  " << cppType(d.ty) << " " << d.name;
+    if (d.init.empty())
+      os << "{}";
+    else
+      os << " = " << d.init;
+    os << ";\n";
+  }
   os << "\n";
 
   // Sequential primitive instances.
@@ -2032,12 +2164,9 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   if (!combs.empty()) {
     os << "  // Per-comb input snapshots for change-driven evaluation.\n";
     for (auto [index, comb] : llvm::enumerate(combs)) {
-      for (auto [inputIndex, input] : llvm::enumerate(comb.getInputs())) {
-        if (isDirtyDrivenInput(input))
-          continue;
-        os << "  " << cppType(input.getType()) << " _pyc_comb_" << index
-           << "_input_" << inputIndex << "{};\n";
-      }
+      for (unsigned inputIndex : polledCombInputs(comb))
+        os << "  " << cppType(comb.getInputs()[inputIndex].getType())
+           << " _pyc_comb_" << index << "_input_" << inputIndex << "{};\n";
     }
     os << "\n";
   }
@@ -2046,7 +2175,18 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     os << "  // Runtime-owned local fused-comb dirty set.\n";
     os << "  pyc::cpp::DirtyBitset<" << combs.size()
        << "> _pyc_comb_dirty{};\n";
+    if (opts.combStats) {
+      os << "  // Diagnostic counters (--comb-stats): real evaluations vs. "
+         << "wasted wakes.\n";
+      os << "  std::uint64_t _pyc_comb_stat_evals[" << combs.size()
+         << "] = {};\n";
+      os << "  std::uint64_t _pyc_comb_stat_wake_only[" << combs.size()
+         << "] = {};\n";
+    }
   }
+  if (opts.combStats)
+    os << "  std::uint64_t _pyc_comb_stat_passes = 0;  // fixpoint passes "
+       << "that found the dirty set non-empty\n";
 
   if (evalGateOn) {
     ModuleOp gateModule = f->getParentOfType<ModuleOp>();
@@ -2081,6 +2221,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   if (!mod)
     return f.emitError("C++ emitter: missing parent module for instance resolution");
   std::vector<bool> instHasSequentialCallee{};
+  std::vector<char> instBoundary{};
 
   llvm::DenseMap<std::pair<Operation *, unsigned>, bool> clockOnlyMemo;
   if (!instances.empty()) {
@@ -2143,7 +2284,43 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     for (const auto &ii : instInfos) {
       instHasSequentialCallee.push_back(functionHasSequentialState(ii.callee, mod, seqMemo));
     }
+    // Parent side of the boundary protocol: a generated (non-ext) callee that
+    // is stateful (so tick_commit() force-invalidates it) emits the output
+    // bitmap and eval_state_only(); see isBoundaryChild below.
+    for (const auto &ii : instInfos)
+      instBoundary.push_back(!ii.ext && functionHasSequentialState(ii.callee, mod, seqMemo));
   }
+
+  // Boundary dirty-bitmap protocol (child side). A parent that force-invalidates
+  // a stateful child after every clock edge re-enters the child's eval() even
+  // when the child's inputs are unchanged. Two facts let that re-entry be made
+  // cheap, but only for a module that is *instantiated*: the top module has no
+  // parent to read a bitmap, and its unconditional output stores are already
+  // the right form.
+  //   1. Output dirty bitmap: the child marks each output port whose value it
+  //      actually changed; the parent sweeps only the marked ports.
+  //   2. eval_state_only(): eval() minus the once-per-eval input-port relay,
+  //      which is a no-op exactly when no input differs since the last eval().
+  const bool isInstantiated = llvm::any_of(mod.getOps<func::FuncOp>(), [&](func::FuncOp g) {
+    if (g.isDeclaration())
+      return false;
+    bool found = false;
+    g.walk([&](pyc::InstanceOp inst) {
+      auto calleeAttr = inst->getAttrOfType<FlatSymbolRefAttr>("callee");
+      if (calleeAttr && calleeAttr.getValue() == f.getSymName()) {
+        found = true;
+        return WalkResult::interrupt();
+      }
+      return WalkResult::advance();
+    });
+    return found;
+  });
+  llvm::DenseMap<Operation *, SeqStateKind> boundarySeqMemo{};
+  const bool isBoundaryChild =
+      isInstantiated && functionHasSequentialState(f, mod, boundarySeqMemo);
+  const unsigned outDirtyWords = isBoundaryChild
+                                      ? static_cast<unsigned>((f.getNumResults() + 63) / 64)
+                                      : 0u;
 
   auto instancePackedCacheWordCount = [&](const InstInfo &ii) -> unsigned {
     std::size_t words = 0;
@@ -2209,9 +2386,22 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     for (const auto &ii : instInfos) {
       auto inst = ii.op;
       os << "  bool " << ii.member << "_eval_cache_valid = false;\n";
+      const bool memberBoundary =
+          instIndex.count(inst.getOperation()) &&
+          instBoundary[instIndex.lookup(inst.getOperation())];
       if (usePackedInstanceEvalCache(ii)) {
         os << "  std::array<std::uint64_t, " << instancePackedCacheWordCount(ii) << "> " << ii.member
            << "_eval_cache_words{};\n";
+        if (memberBoundary) {
+          // (A parallel parent keeps the two flags but never touches them: its
+          // helper is not on the protocol; see boundaryInst. Deciding that here
+          // would need hasFullTopo, which is computed later.)
+          os << "  // Boundary protocol: set by tick_commit()'s forced invalidation,\n"
+             << "  // cleared by the instance helper; gates the child's eval_state_only().\n"
+             << "  bool " << ii.member << "_eval_cache_state_dirty = false;\n"
+             << "  // True once the packed snapshot has been taken at least once.\n"
+             << "  bool " << ii.member << "_eval_cache_was_valid = false;\n";
+        }
       } else {
         for (unsigned i = 0; i < inst.getNumOperands(); ++i) {
           if (i < ii.clockOnlyIn.size() && ii.clockOnlyIn[i])
@@ -2227,6 +2417,14 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       }
     }
     os << "\n";
+  }
+
+  if (isBoundaryChild) {
+    os << "  // Boundary output dirty bitmap (child side of the instance protocol).\n"
+       << "  // Bit i is set while output port i holds a value the parent has not yet\n"
+       << "  // copied; only this module's eval()/eval_state_only() set bits and only\n"
+       << "  // the parent's instance helper clears them.\n"
+       << "  std::array<std::uint64_t, " << outDirtyWords << "> _pyc_out_dirty{};\n\n";
   }
 
     struct NamedProbeInfo {
@@ -3480,8 +3678,14 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     // Multiple drivers to the same wire are not supported by the topo scheduler
     // (imperative evaluation becomes ambiguous); fall back to bounded fixpoint.
     for (auto &it : wireAssignCount) {
-      if (it.second > 1)
+      if (it.second > 1) {
+        if (opts.combStats)
+          llvm::errs() << "[comb-stats] " << structName << ": no full topo "
+                          "order, wire '"
+                       << nt.get(it.first) << "' has " << it.second
+                       << " assigns\n";
         return false;
+      }
     }
     for (auto &it : wireAssign)
       valueProducer[it.first] = it.second;
@@ -3539,8 +3743,109 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       }
     }
 
-    if (out.size() != nodes.size())
+    if (out.size() != nodes.size()) {
+      if (opts.combStats) {
+        // Find one concrete cycle among the unordered ops: in the residual
+        // graph every node still has an unordered predecessor, so a walk
+        // that always follows such a predecessor must revisit a node.
+        llvm::DenseSet<unsigned> done;
+        for (unsigned n : out)
+          done.insert(n);
+        llvm::SmallVector<unsigned> predOf(nodes.size(), ~0u);
+        for (auto [p, s] : llvm::enumerate(succ))
+          for (unsigned t : s)
+            if (!done.contains(p) && !done.contains(t))
+              predOf[t] = p;
+        llvm::SmallVector<unsigned> walk;
+        llvm::DenseSet<unsigned> onWalk;
+        unsigned cur = ~0u;
+        for (auto [n, op] : llvm::enumerate(nodes))
+          if (!done.contains(n) && predOf[n] != ~0u) {
+            cur = n;
+            break;
+          }
+        while (cur != ~0u && !onWalk.contains(cur)) {
+          walk.push_back(cur);
+          onWalk.insert(cur);
+          cur = predOf[cur];
+        }
+        if (cur != ~0u) {
+          // The predecessor walk above may splice edges into a "cycle" that
+          // is not closed in the real graph (predOf keeps only one edge per
+          // node).  Verify by collecting the strongly connected component
+          // that contains the closing node; that is the real cycle set.
+          llvm::BitVector inComp(nodes.size());
+          llvm::SmallVector<unsigned> stackF, stackB;
+          llvm::DenseSet<unsigned> seenF, seenB;
+          stackF.push_back(cur);
+          stackB.push_back(cur);
+          seenF.insert(cur);
+          seenB.insert(cur);
+          auto predsOf = [&](unsigned t) {
+            llvm::SmallVector<unsigned, 4> ps;
+            for (auto [p, ss] : llvm::enumerate(succ))
+              if (llvm::is_contained(ss, t))
+                ps.push_back(p);
+            return ps;
+          };
+          while (!stackF.empty()) {
+            unsigned u = stackF.back();
+            stackF.pop_back();
+            for (unsigned v : succ[u])
+              if (seenF.insert(v).second)
+                stackF.push_back(v);
+          }
+          while (!stackB.empty()) {
+            unsigned u = stackB.back();
+            stackB.pop_back();
+            for (unsigned v : predsOf(u))
+              if (seenB.insert(v).second)
+                stackB.push_back(v);
+          }
+          for (unsigned n = 0, e = static_cast<unsigned>(nodes.size()); n != e; ++n)
+            if (seenF.contains(n) && seenB.contains(n))
+              inComp.set(n);
+          unsigned compSize = inComp.count();
+          llvm::errs() << "[comb-stats] " << structName
+                       << ": strongly connected component of " << compSize
+                       << " ops (real combinational cycle). First 12 by "
+                          "block order, with inputs:\n";
+          unsigned shown = 0;
+          for (auto [n, op] : llvm::enumerate(nodes)) {
+            if (!inComp.test(n) || shown++ == 12)
+              continue;
+            Operation *m = nodes[n];
+            std::string res = m->getNumResults() ? nt.get(m->getResult(0)) : std::string("-");
+            std::string callee;
+            if (auto inst = dyn_cast<pyc::InstanceOp>(m))
+              callee = inst.getCallee().str();
+            llvm::errs() << "    " << m->getName() << " " << res
+                         << (callee.empty() ? "" : " @" + callee);
+            if (auto a = dyn_cast<pyc::AssignOp>(m))
+              llvm::errs() << " dst=" << nt.get(a.getDst()) << " src=" << nt.get(a.getSrc());
+            else if (auto c = dyn_cast<pyc::CombOp>(m)) {
+              llvm::errs() << " in=[";
+              unsigned k = 0;
+              llvm::interleaveComma(c.getInputs(), llvm::errs(), [&](Value v) {
+                if (k++ == 10) {
+                  llvm::errs() << "...";
+                  return;
+                }
+                if (k > 11)
+                  return;
+                llvm::errs() << nt.get(v) << "<-"
+                             << (v.getDefiningOp()
+                                     ? std::string(v.getDefiningOp()->getName().stripDialect())
+                                     : std::string("arg"));
+              });
+              llvm::errs() << "] nops=" << std::distance(c.getBody().begin(), c.getBody().end());
+            }
+            llvm::errs() << "\n";
+          }
+        }
+      }
       return false;
+    }
 
     for (unsigned idx : out)
       ordered.push_back(nodes[idx]);
@@ -3548,6 +3853,31 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   };
 
   llvm::SmallVector<Operation *> fullOrdered;
+  // Polled combs that are evaluated once per eval(), at its entry, instead
+  // of on every dispatch: eval_comb_pass() and every SCC part that lists
+  // them skip these. Only filled in the partial-schedule branch below.
+  llvm::DenseSet<Operation *> oncePerEval;
+  // Port-only polled combs, for every schedule (oncePerEval is filled only in
+  // the partial-schedule branch). A boundary child's eval_state_only() skips
+  // exactly these: with no input changed since the last eval(), each is a
+  // re-copy of identical port values that wakes nothing.
+  llvm::DenseSet<Operation *> portOnlyCombs;
+  if (isBoundaryChild) {
+    for (Operation &op : top) {
+      auto comb = dyn_cast<pyc::CombOp>(op);
+      if (!comb || !hasDirtyPolledBoundaryInput(comb))
+        continue;
+      if (llvm::all_of(comb.getInputs(), [](Value input) {
+            if (isa<BlockArgument>(input))
+              return true;
+            Operation *def = input.getDefiningOp();
+            return def && isa<pyc::ConstantOp, arith::ConstantOp>(def);
+          }))
+        portOnlyCombs.insert(comb.getOperation());
+    }
+  }
+  // Set while emitting eval_state_only(); see emitEvalNode's polled branch.
+  bool skipPortRelay = false;
   bool hasFullTopo = topoOrder(/*includePrims=*/true, fullOrdered);
 
   // eval_comb_pass(): evaluate all combinational ops/assigns.
@@ -3565,20 +3895,99 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   os << "  inline void eval_comb_pass() {\n";
   llvm::SmallVector<Operation *> ordered;
   const bool blockOrder = !topoOrder(/*includePrims=*/false, ordered);
-  if (blockOrder) {
-    for (Operation &op : top) {
-      if (isa<func::ReturnOp>(op) || isa<pyc::WireOp>(op))
-        continue;
+  for (Operation &op : top) {
+    if (isa<func::ReturnOp>(op) || isa<pyc::WireOp>(op))
+      continue;
+    if (blockOrder)
       ordered.push_back(&op);
+    // Invariant across every dispatch of one eval(): a polled comb whose
+    // inputs are all module ports or constants. Ports are set by the caller
+    // before eval and nothing inside a dispatch can change them, so a later
+    // dispatch would only re-compare identical values. Its result publishes
+    // still mark their fanout, which the first dispatch consumes.
+    //
+    // Invariant only if *every* input is a module port or a constant: a wire
+    // input is not invariant even when its driver is dirty-driven -- the
+    // driver may be a comb that runs later inside the same dispatch, and
+    // hoisting the reader would then leave it stale (comb_false_cycle.mlir).
+    auto comb = dyn_cast<pyc::CombOp>(op);
+    if (!comb || !hasDirtyPolledBoundaryInput(comb))
+      continue;
+    if (llvm::all_of(comb.getInputs(), [](Value input) {
+          if (isa<BlockArgument>(input))
+            return true;
+          Operation *def = input.getDefiningOp();
+          return def && isa<pyc::ConstantOp, arith::ConstantOp>(def);
+        }))
+      oncePerEval.insert(comb.getOperation());
+  }
+  // Early-out gate. When every statement this pass emits is the guarded
+  // dispatch of a comb in one dirty word, the whole body is dead whenever
+  // that word is clean, and one probe replaces walking each guard. On Rocket
+  // (35 combs, word 0 only) the word is clean on 62.5% of the 5.4 calls per
+  // cycle. Measured on Rocket stim_2M with perf stat (instruction count is
+  // bit-exact across runs): instructions -0.50%, branches -2.3%; cycles and
+  // branch-misses are within run-to-run noise. The saving is bounded by the
+  // pass's own share of cycles (~2%), which is why this is a small win.
+  // Only valid with nothing else to run: a plain wire op, a polled comb, an
+  // assert or the block-order loop must execute regardless of dirty state, so
+  // any of them disables the gate.
+  if (!blockOrder) {
+    bool gateable = true;
+    int64_t gateWord = -1;
+    for (Operation *op : ordered) {
+      if (auto comb = dyn_cast<pyc::CombOp>(*op)) {
+        // A comb hoisted to eval() entry emits nothing in this pass: it does
+        // not gate. (It is also hasDirtyPolledBoundaryInput, so test first.)
+        if (oncePerEval.contains(op))
+          continue;
+        // Polled here on every call regardless of dirty state: not gateable.
+        if (hasDirtyPolledBoundaryInput(comb)) {
+          gateable = false;
+          break;
+        }
+        const int64_t w = static_cast<int64_t>(combIndex.lookup(op)) / 64;
+        if (gateWord < 0)
+          gateWord = w;
+        else if (w != gateWord) {
+          gateable = false;
+          break;
+        }
+        continue;
+      }
+      // Anything else that emits a statement must run regardless of dirty
+      // state, so it disables the gate.
+      const bool silent =
+          isa<pyc::ConstantOp, arith::ConstantOp, pyc::DelayTapOp,
+              pyc::FifoOp, pyc::AsyncFifoOp, pyc::AsyncMemNMOp, pyc::SyncMemNMOp,
+              pyc::CdcSyncOp, pyc::InstanceOp, pyc::RegOp, pyc::DelayLineOp,
+              func::ReturnOp, pyc::WireOp>(op) ||
+          (isa<pyc::AssignOp>(*op) &&
+           getValueCppStorage(cast<pyc::AssignOp>(*op).getDst()) == CppStorageKind::Alias);
+      if (!silent) {
+        gateable = false;
+        break;
+      }
     }
-    // Constants and delay taps keep their value for the whole call, so they
-    // are assigned once ahead of the passes.
+    if (gateable && gateWord >= 0)
+      os << "    if (_pyc_comb_dirty.wordClean(" << gateWord << "u)) return;\n";
+  }
+  if (blockOrder) {
+    // Delay taps keep their value for the whole call, so they are read once
+    // ahead of the passes. (Constants are default member initialisers.)
     for (Operation *op : ordered)
-      if (isa<arith::ConstantOp, pyc::ConstantOp, pyc::DelayTapOp>(*op))
+      if (isa<pyc::DelayTapOp>(*op))
         if (failed(emitCombAssign(*op, os, nt, /*ps=*/nullptr, &delayLoopLines)))
           return failure();
     // Block order may wake a comb that already ran, so one pass can leave the
-    // design stale; repeat until every wake has been consumed.
+    // design stale; repeat until every wake has been consumed. The loop is
+    // inside this function, so "before the loop" is "once per eval()".
+    if (!oncePerEval.empty())
+      os << "    // Eval-invariant work: port-only partitions.\n";
+    for (Operation *op : ordered)
+      if (oncePerEval.contains(op))
+        emitGuardedCombCall(cast<pyc::CombOp>(op), combIndex.lookup(op),
+                            "    ", os, nt, opts.combStats);
     os << "    for (unsigned _pyc_iter = 0; ; ++_pyc_iter) {\n";
   }
 
@@ -3592,7 +4001,9 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   for (Operation *op : ordered) {
     int64_t word = -1;
     if (auto comb = dyn_cast<pyc::CombOp>(*op))
-      if (!hasDirtyPolledBoundaryInput(comb))
+      // A comb hoisted to eval() entry (oncePerEval) is not dispatched
+      // here at all; word -1 also keeps it from joining or bridging a run.
+      if (!hasDirtyPolledBoundaryInput(comb) && !oncePerEval.contains(op))
         word = combIndex.lookup(comb.getOperation()) / 64;
     combGuardWordOf.push_back(word);
   }
@@ -3615,6 +4026,31 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     }
     if (auto comb = dyn_cast<pyc::CombOp>(*op)) {
       unsigned index = combIndex.lookup(comb.getOperation());
+      if (oncePerEval.contains(comb.getOperation())) {
+        // Already polled at eval() entry; its inputs cannot change here, and
+        // it was left out of every dispatch run (see combGuardWordOf).
+        ++opIdx;
+        continue;
+      }
+      if (opts.combStats && hasDirtyPolledBoundaryInput(comb)) {
+        // Why this comb is called unconditionally: the kinds of inputs that
+        // are not dirty-driven, so no producer marks it.
+        llvm::StringMap<unsigned> pollKinds;
+        for (Value input : comb.getInputs()) {
+          if (isDirtyDrivenCombInput(input))
+            continue;
+          Operation *p = input.getDefiningOp();
+          ++pollKinds[p ? std::string(p->getName().stripDialect())
+                        : std::string("port")];
+        }
+        llvm::errs() << "[comb-stats] " << structName << ": comb " << index
+                     << " polled: ";
+        llvm::interleaveComma(pollKinds, llvm::errs(),
+                              [](const auto &kv) {
+                                llvm::errs() << kv.getKey() << "x" << kv.getValue();
+                              });
+        llvm::errs() << "\n";
+      }
       if (!hasDirtyPolledBoundaryInput(comb)) {
         if (opIdx >= dispatchedUntil) {
           if (runContinues[opIdx]) {
@@ -3634,7 +4070,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
           }
         }
       } else {
-        emitGuardedCombCall(comb, index, "    ", os, nt);
+        emitGuardedCombCall(comb, index, "    ", os, nt, opts.combStats);
       }
       ++opIdx;
       continue;
@@ -3681,9 +4117,15 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
             pyc::AshrOp,
             arith::SelectOp>(*op)) {
       // Plain wire computation must run every pass: it feeds outputs, polled
-      // combs, and downstream combs regardless of dirty state, so it must
-      // never sit inside a wordClean guard group.
-      if (blockOrder && isa<arith::ConstantOp, pyc::ConstantOp, pyc::DelayTapOp>(*op)) {
+      // combs, and downstream combs regardless of dirty state. It is never
+      // part of a dispatch run, so it is already outside every guard.
+      if (isa<arith::ConstantOp, pyc::ConstantOp>(*op)) {
+        // A default member initialiser: never assigned in eval code.
+        ++opIdx;
+        continue;
+      }
+      if (blockOrder && isa<pyc::DelayTapOp>(*op)) {
+        // Read once before the fixpoint loop (see above).
         ++opIdx;
         continue;
       }
@@ -3713,6 +4155,8 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   }
   if (blockOrder) {
     os << "    if (_pyc_comb_dirty.empty()) break;\n";
+    if (opts.combStats)
+      os << "    ++_pyc_comb_stat_passes;\n";
     os << "    if (_pyc_iter >= " << (combs.size() + 2) << "u) {\n";
     os << "      std::cerr << \"pyc eval_comb_pass failed to converge\" << \"\\n\";\n";
     os << "      std::abort();\n";
@@ -3888,6 +4332,14 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       }
     };
     if (usePackedCache) {
+      // Boundary-protocol instance: split "cache invalid" from "inputs changed"
+      // so a state-only re-entry (parent's tick_commit() invalidated us, no
+      // input differs) can take the child's eval_state_only() instead of a
+      // full eval(). The child's register commits woke the combs that read
+      // them, so its dispatch still runs; only the port relay is skipped.
+      const bool boundaryInst =
+          instBoundary[instIndex.lookup(ii.op)] && !parallelInstances;
+      std::string inputsChanged;
       os << "    std::array<std::uint64_t, " << instancePackedCacheWordCount(ii) << "> _pyc_inputs{};\n";
       os << "    std::size_t _pyc_inputs_off = 0;\n";
       for (unsigned i = 0; i < inst.getNumOperands(); ++i) {
@@ -3896,20 +4348,43 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
         std::string inValue = nt.get(inst.getOperand(i));
         os << "    pyc::cpp::appendPackedWireWords(_pyc_inputs, _pyc_inputs_off, " << inValue << ");\n";
       }
-      os << "    if (!" << changedFlag << " && (" << ii.member << "_eval_cache_words != _pyc_inputs)) " << changedFlag
-         << " = true;\n";
+      if (boundaryInst) {
+        inputsChanged = ii.member + "_eval_cache_inputs_changed";
+        os << "    const bool " << inputsChanged << " = (" << ii.member
+           << "_eval_cache_words != _pyc_inputs);\n";
+        os << "    // First-ever call has no meaningful snapshot: `was_valid` gates that.\n";
+        os << "    const bool " << ii.member << "_eval_cache_state_only = " << changedFlag
+           << " && !" << inputsChanged << " && " << ii.member << "_eval_cache_state_dirty && "
+           << ii.member << "_eval_cache_was_valid;\n";
+        os << "    " << changedFlag << " = " << changedFlag << " || " << inputsChanged << ";\n";
+      } else {
+        os << "    if (!" << changedFlag << " && (" << ii.member << "_eval_cache_words != _pyc_inputs)) " << changedFlag
+           << " = true;\n";
+      }
       os << "    if (" << changedFlag << ") {\n";
       for (unsigned i = 0; i < inst.getNumOperands(); ++i) {
         std::string inValue = nt.get(inst.getOperand(i));
         os << "      " << ii.member << "->" << ii.inPorts[i] << " = " << inValue << ";\n";
       }
-      os << "      " << ii.member << "->eval();\n";
+      if (boundaryInst) {
+        os << "      if (" << ii.member << "_eval_cache_state_only) {\n";
+        os << "        " << ii.member << "->eval_state_only();\n";
+        os << "      } else {\n";
+        os << "        " << ii.member << "->eval();\n";
+        os << "      }\n";
+      } else {
+        os << "      " << ii.member << "->eval();\n";
+      }
       os << "      " << ii.member << "_eval_cache_words = _pyc_inputs;\n";
       os << "    } else {\n";
       emitClockOnlyAssigns("      ");
       os << "    }\n";
       os << "    _pyc_inst_changed = " << changedFlag << ";\n";
       os << "    " << ii.member << "_eval_cache_valid = true;\n";
+      if (boundaryInst) {
+        os << "    " << ii.member << "_eval_cache_was_valid = true;\n";
+        os << "    " << ii.member << "_eval_cache_state_dirty = false;\n";
+      }
       os << "    #endif\n";
     } else {
       os << "    #ifndef PYC_DISABLE_VERSIONED_INPUT_CACHE\n";
@@ -3992,7 +4467,22 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     // summary. Keep the conservative child input cache/eval, then publish each
     // output independently and wake only its local direct-comb users.
     os << "    bool _pyc_inst_output_changed = false;\n";
-    for (unsigned i = 0; i < inst.getNumResults(); ++i) {
+    // With the cache on, a child that was not re-evaluated has not written
+    // its output ports since the last sweep: a parent writes only a child's
+    // inputs, and only the child's eval() writes its outputs. Every compare
+    // below would come out equal, so return before the sweep. The parallel
+    // build's helper is safe to leave early as well: its caller zero-initialises
+    // _pyc_wake and merges only nonzero words. The no-cache build always
+    // re-evaluates and has no changedFlag, so it keeps the sweep.
+    os << "    #ifndef PYC_DISABLE_INSTANCE_EVAL_CACHE\n";
+    os << "    if (!" << changedFlag << ") {\n";
+    os << "      _pyc_inst_changed = false;\n";
+    os << "      return false;\n";
+    os << "    }\n";
+    os << "    #endif\n";
+    // Publish one child output into our copy and wake its direct-comb users.
+    // Used verbatim by the scalar sweep and, per set bit, by the bitmap sweep.
+    auto emitOneOutputSweep = [&](unsigned i) {
       Value result = inst.getResult(i);
       std::string resultName = nt.get(result);
       std::string childOutput = ii.member + "->" + ii.outPorts[i];
@@ -4006,7 +4496,7 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
         emitMetadataCombFanout(result, os, *schedule, combIndex, nt, "      ",
                                parallelInstances, "_pyc_inst_ch");
         os << "    }\n";
-        continue;
+        return;
       }
       os << "    if (" << resultName << " != " << childOutput << ") {\n";
       os << "      " << resultName << " = " << childOutput << ";\n";
@@ -4014,6 +4504,45 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
       emitMetadataCombFanout(result, os, *schedule, combIndex, nt, "      ",
                              parallelInstances);
       os << "    }\n";
+    };
+    // Boundary-protocol instance: the child left a bit for every output it
+    // changed since our last sweep, so visit only those ports. The per-port
+    // compare stays: it decides whether *our* copy moved (and thus the
+    // fixed point) exactly as before; the bitmap only decides which ports to
+    // look at. Invariant it relies on: only the child writes its output
+    // ports, it sets a bit on every write that changes one, and we clear the
+    // bitmap after copying -- so an unmarked port equals our copy.
+    const bool boundarySweep =
+        instBoundary[instIndex.lookup(ii.op)] && !parallelInstances && usePackedCache;
+    if (boundarySweep) {
+      const unsigned words = static_cast<unsigned>((inst.getNumResults() + 63) / 64);
+      os << "    #ifndef PYC_DISABLE_INSTANCE_EVAL_CACHE\n";
+      os << "    std::uint64_t _pyc_out_dirty[" << words << "];\n";
+      for (unsigned w = 0; w < words; ++w) {
+        os << "    _pyc_out_dirty[" << w << "] = " << ii.member << "->_pyc_out_dirty[" << w << "];\n";
+        os << "    " << ii.member << "->_pyc_out_dirty[" << w << "] = 0;\n";
+      }
+      for (unsigned w = 0; w < words; ++w) {
+        os << "    if (_pyc_out_dirty[" << w << "] != 0) {\n";
+        os << "      for (std::uint64_t _pyc_bits = _pyc_out_dirty[" << w
+           << "]; _pyc_bits != 0; _pyc_bits &= _pyc_bits - 1) {\n";
+        os << "        switch (__builtin_ctzll(_pyc_bits)) {\n";
+        for (unsigned i = w * 64; i < std::min<unsigned>(inst.getNumResults(), (w + 1) * 64); ++i) {
+          os << "        case " << (i % 64) << ": {\n";
+          emitOneOutputSweep(i);
+          os << "        } break;\n";
+        }
+        os << "        }\n";
+        os << "      }\n";
+        os << "    }\n";
+      }
+      os << "    #else\n";
+      for (unsigned i = 0; i < inst.getNumResults(); ++i)
+        emitOneOutputSweep(i);
+      os << "    #endif\n";
+    } else {
+      for (unsigned i = 0; i < inst.getNumResults(); ++i)
+        emitOneOutputSweep(i);
     }
     // The fixed-point fallback converges on semantic output changes.
     os << "    _pyc_inst_changed = _pyc_inst_output_changed;\n";
@@ -4314,6 +4843,11 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     }
     if (auto comb = dyn_cast<pyc::CombOp>(*op)) {
       unsigned index = combIndex.lookup(comb.getOperation());
+      if (oncePerEval.contains(comb.getOperation())) {
+        // Polled once at eval() entry; its inputs (ports, constants) cannot
+        // change between dispatches of the same eval().
+        return success();
+      }
       if (!hasDirtyPolledBoundaryInput(comb)) {
         if (runs) {
           auto runIt = runs->find(op);
@@ -4328,7 +4862,11 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
         os << indent << "  eval_comb_" << index << "();\n";
         os << indent << "}\n";
       } else {
-        emitGuardedCombCall(comb, index, indent, os, nt);
+        // eval_state_only(): a port-only comb is the input-port relay; with no
+        // input changed it re-copies identical values, so leave it out.
+        if (skipPortRelay && portOnlyCombs.contains(comb.getOperation()))
+          return success();
+        emitGuardedCombCall(comb, index, indent, os, nt, opts.combStats);
       }
       return success();
     }
@@ -4364,6 +4902,9 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
             pyc::LshrOp,
             pyc::AshrOp,
             arith::SelectOp>(*op)) {
+      if (isa<arith::ConstantOp, pyc::ConstantOp>(*op))
+        // A default member initialiser: never assigned in eval code.
+        return success();
       if (failed(emitCombAssign(*op, os, nt, /*ps=*/nullptr, &delayLoopLines)))
         return failure();
       return success();
@@ -4745,6 +5286,10 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   } else if (hasFullTopo && !fullOrdered.empty()) {
     unsigned evalTopoChunkNodes =
         opts.evalTopoChunkNodes ? opts.evalTopoChunkNodes : ~0u;
+    // A boundary child emits eval() inline so eval_state_only() can share the
+    // same emitEvalNode line (and drop the relay from it).
+    if (isBoundaryChild)
+      evalTopoChunkNodes = ~0u;
     if (fullOrdered.size() > evalTopoChunkNodes) {
       topoEvalMethods.reserve((fullOrdered.size() + evalTopoChunkNodes - 1) / evalTopoChunkNodes);
       for (unsigned begin = 0, chunkIdx = 0; begin < fullOrdered.size(); begin += evalTopoChunkNodes, ++chunkIdx) {
@@ -4766,6 +5311,14 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     return f.emitError("missing return");
   auto emitOutputPublish = [&](llvm::StringRef indent) {
     for (auto [i, v] : llvm::enumerate(ret.getOperands())) {
+      if (isBoundaryChild) {
+        // Boundary children: the parent sweeps outputs through the boundary
+        // bitmap, so a port that changed must leave a bit behind.
+        os << indent << "if (" << outNames[i] << " != " << nt.get(v) << ") { "
+           << outNames[i] << " = " << nt.get(v) << "; _pyc_out_dirty[" << (i / 64)
+           << "] |= 0x" << llvm::utohexstr(1ull << (i % 64)) << "ull; }\n";
+        continue;
+      }
       if (isPlainEmittedName(outNames[i])) {
         os << indent << outNames[i] << " = " << nt.get(v) << ";\n";
         continue;
@@ -4775,7 +5328,12 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     }
   };
 
-  os << "  void eval() {\n";
+  // eval() body, shared with eval_state_only() (see isBoundaryChild). The
+  // only difference is `skipPortRelay`, which emitEvalNode consults for
+  // port-only polled combs (the input-port relay).
+  auto emitEvalMethod = [&](const char *methodName, bool withRelay) -> LogicalResult {
+  skipPortRelay = !withRelay;
+  os << "  void " << methodName << "() {\n";
   // A delay tap is state: its wire must carry the value of the last commit
   // even when nothing else is dirty and the gate returns early below. The
   // op also appears in the scheduled body, where the refresh is a no-op
@@ -4850,6 +5408,16 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
           return failure();
     }
   } else {
+    // Partial schedule. Port-only polled combs cannot change between the
+    // dispatches of one eval(), so they run once here, before the first
+    // pass (which skips them, as does every SCC part).
+    if (!oncePerEval.empty()) {
+      os << "    // Eval-invariant work: port-only partitions.\n";
+      for (Operation &op : top)
+        if (oncePerEval.contains(&op))
+          emitGuardedCombCall(cast<pyc::CombOp>(&op), combIndex.lookup(&op),
+                              "    ", os, nt, opts.combStats);
+    }
     os << "    eval_comb_pass();\n";
     unsigned numPrims = static_cast<unsigned>(instInfos.size() + fifos.size() + asyncFifos.size() + asyncMemNMs.size());
     if (hasSccWorklistPlan && numPrims > 0) {
@@ -4877,6 +5445,23 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   }
 
   os << "  }\n\n";
+  return success();
+  };
+  if (failed(emitEvalMethod("eval", /*withRelay=*/true)))
+    return failure();
+  // eval_state_only(): the parent calls this when it re-enters the child after
+  // a clock edge and no input differs from the child's last eval(). Then the
+  // port relay would copy identical values and wake nothing, while the ESSENT
+  // dispatch must still run: the child's register commits marked every comb
+  // that reads them, and those outputs may move. On a full-topology schedule
+  // (emitEvalNode line) the relay combs are left out; on any other schedule the
+  // method is textually a second eval(), which is correct, just not cheaper.
+  if (isBoundaryChild) {
+    os << "  // eval() minus the input-port relay; for the parent's state-only\n"
+       << "  // re-entry (no input differs since the last eval()).\n";
+    if (failed(emitEvalMethod("eval_state_only", /*withRelay=*/false)))
+      return failure();
+  }
 
   // tick_sample/tick_commit: two-phase sequential update (hierarchy-aware).
   //
@@ -5427,6 +6012,14 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
     for (unsigned i = 0; i < instInfos.size(); ++i) {
       if (i < instHasSequentialCallee.size() && instHasSequentialCallee[i]) {
         os << "    " << instInfos[i].member << "_eval_cache_valid = false;\n";
+        // Boundary-protocol instance: tag this as a state-only invalidation.
+        // The helper still re-enters the child (its register commits woke
+        // combs), but through eval_state_only() rather than a full eval().
+        // A parallel parent's helper is not on the protocol (see
+        // boundaryInst), so it neither sets nor reads the tag.
+        if (instBoundary[i] && !parallelInstances &&
+            usePackedInstanceEvalCache(instInfos[i]))
+          os << "    " << instInfos[i].member << "_eval_cache_state_dirty = true;\n";
       }
     }
   }
@@ -5465,6 +6058,22 @@ static LogicalResult emitFunc(func::FuncOp f, llvm::raw_ostream &os,
   os << "      eval();\n";
   os << "    }\n";
 	  os << "  }\n\n";
+
+  if (opts.combStats && !combs.empty()) {
+    os << "  // Diagnostic (--comb-stats): one line per fused comb, \"<idx> <real "
+       << "evals> <wakes with no input change>\".  A high second number means "
+       << "the partition is woken far more often than its inputs change.\n";
+    os << "  void dumpCombStats() const {\n";
+    os << "    std::cerr << \"PYC_COMBSTAT_PASSES " << structName
+       << " \" << _pyc_comb_stat_passes << \"\\n\";\n";
+    os << "    for (std::size_t i = 0; i < " << combs.size()
+       << "; ++i)\n";
+    os << "      std::cerr << \"PYC_COMBSTAT " << structName
+       << " \" << i << \" \" "
+       << "<< _pyc_comb_stat_evals[i] << \" \" "
+       << "<< _pyc_comb_stat_wake_only[i] << \"\\n\";\n";
+    os << "  }\n\n";
+  }
 
 	  os << "};\n\n";
 	  return success();
