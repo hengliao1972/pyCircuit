@@ -55,9 +55,8 @@ module attributes {pyc.frontend.contract = "pycircuit", pyc.top = @EssentBlackbo
                   pyc.kind = "module", pyc.params = "{}", pyc.struct.collections = "[]",
                   pyc.struct.metrics = "{\22ast_node_count\22:0,\22collection_count\22:0,\22collection_instance_count\22:0,\22estimated_inline_cost\22:0,\22hardware_call_count\22:0,\22instance_count\22:0,\22loop_count\22:0,\22module_call_count\22:0,\22module_family_collection_count\22:0,\22repeat_pressure\22:0,\22repeated_body_clusters\22:[],\22source_loc\22:0,\22state_alloc_count\22:0,\22state_call_count\22:0}",
                   pyc.value_params = [], pyc.value_param_types = [], result_names = ["y"]} {
-    %en = pyc.constant 1 : i1
     %zero = pyc.constant 0 : i8
-    %y = pyc.reg %clk, %rst, %en, %i, %zero : i8
+    %y = pyc.reg %clk, %rst, %i, %zero : i8
     return %y : i8
   }
 }

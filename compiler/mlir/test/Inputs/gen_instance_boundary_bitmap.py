@@ -67,9 +67,8 @@ def func_header(name, results_t, result_names):
 # register-dependent comb, the same shape that broke "skip the child eval".
 L.append("  // A stateful leaf: g = (register of d) ^ 1.")
 func_header("BGrand", ["i8"], ["g"])
-L.append("    %en = pyc.constant 1 : i1")
 L.append("    %zero = pyc.constant 0 : i8")
-L.append("    %rg = pyc.reg %clk, %rst, %en, %d, %zero : i8")
+L.append("    %rg = pyc.reg %clk, %rst, %d, %zero : i8")
 L.append("    %one = pyc.constant 1 : i8")
 L.append("    %g = pyc.xor %rg, %one : i8, i8 -> i8")
 L.append("    return %g : i8")
@@ -82,9 +81,8 @@ out_names = [f"q{i}" for i in range(N_REG_OUT)] + ["konst", "relay", "grand"]
 L.append("  // The boundary child under test: a register, 71 register-dependent")
 L.append("  // outputs, a constant, a port relay, and a stateful instance.")
 func_header("BChild", outs_t, out_names)
-L.append("    %en = pyc.constant 1 : i1")
 L.append("    %zero = pyc.constant 0 : i8")
-L.append("    %r = pyc.reg %clk, %rst, %en, %d, %zero : i8")
+L.append("    %r = pyc.reg %clk, %rst, %d, %zero : i8")
 L.append("    // Register-dependent combinational outputs (one per bitmap bit).")
 for i in range(N_REG_OUT):
     L.append(f"    %k{i} = pyc.constant {i} : i8")

@@ -56,13 +56,11 @@ int main() {
     // A per-cycle trace of the two values that go through the gated pass.
     std::printf("T %u o=%u b=%u\n", i, o, b);
 
-    // Clock edge: registers take their next value.
+    // Clock edge: registers take their next value (step = eval, tick, eval).
     dut.clk = pyc::cpp::Wire<1>(1);
-    dut.tick_sample();
-    dut.tick_commit();
+    dut.step();
     dut.clk = pyc::cpp::Wire<1>(0);
-    dut.tick_sample();
-    dut.tick_commit();
+    dut.step();
   };
 
   // Reset for 4 cycles.

@@ -277,10 +277,7 @@ int main() {
     dut.clk = pyc::cpp::Wire<1>(0);
     dut.eval();
     dut.clk = pyc::cpp::Wire<1>(1);
-    dut.eval();
-    dut.tick_sample();
-    dut.tick_commit();
-    dut.eval();
+    dut.step();
     std::printf("%d %llu\n", cyc, static_cast<unsigned long long>(dut.o.word(0)));
   }
   return 0;

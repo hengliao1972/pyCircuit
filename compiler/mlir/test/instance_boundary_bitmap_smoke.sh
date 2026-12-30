@@ -111,7 +111,9 @@ assert by_port["grand"] == (1, 0x200), by_port["grand"]
 ev = fn_body(child, "eval")
 es = fn_body(child, "eval_state_only")
 assert ev is not None and es is not None, "child must define eval() and eval_state_only()"
-relay = "    eval_comb_0();\n"
+# The relay is an identity comb: the dispatcher takes its dirty bit and runs
+# the body (its publishes are the change detector).
+relay = "    (void)_pyc_comb_dirty.take(0u);\n    eval_comb_0();\n"
 assert ev.count(relay) == 1, "eval() must run the relay exactly once"
 assert relay not in es, "eval_state_only() must skip the relay"
 assert es.strip(), "eval_state_only() must still run the dispatch"
@@ -160,10 +162,12 @@ assert len(re.findall(r"case \d+: \{", sweep)) == 74, "one case per output port"
 assert len(re.findall(r"case 63: \{", sweep)) == 1, "word 0 ends at bit 63"
 # Word 1's first case is bit 0 of that word = port q64; its body publishes q64.
 w1 = sweep[sweep.index("if (_pyc_out_dirty[1] != 0) {"):]
-assert re.search(r"case 0: \{\n\s+if \(pyc_instance_\d+ != u_child__inst->q64\)", w1), \
+case0 = w1[w1.index("case 0: {"):w1.index("} break;", w1.index("case 0: {"))]
+assert "pyc_instance_" in case0 and " != u_child__inst->q64" in case0, \
     "word 1 bit 0 must be port q64"
 # ...and its last case is bit 9 = the grandchild's output.
-assert re.search(r"case 9: \{\n\s+if \(pyc_instance_\d+ != u_child__inst->grand\)", w1), \
+case9 = w1[w1.index("case 9: {"):w1.index("} break;", w1.index("case 9: {"))]
+assert "pyc_instance_" in case9 and " != u_child__inst->grand" in case9, \
     "word 1 bit 9 must be port grand (the nested instance's output)"
 # The forced invalidation raises the state-dirty flag the helper consumes.
 tc = fn_body(top, "tick_commit")

@@ -56,10 +56,10 @@ def fn_body(name):
 assert fn_body("eval_comb_pass") is not None, "fixture must emit eval_comb_pass"
 
 # --- Item 3: top-level constants -------------------------------------------
-# Three top-level constants: 1:i1 (en), 5:i8 (reg init), 7:i8 (instance bias).
+# Two top-level constants: 5:i8 (reg init), 7:i8 (instance bias).
 decls = dict(re.findall(r"^  pyc::cpp::Wire<\d+> (pyc_constant_\d+)([^;]*);", body, re.M))
-if len(decls) != 3:
-    raise SystemExit(f"expected 3 top-level constants, got {sorted(decls)}")
+if len(decls) != 2:
+    raise SystemExit(f"expected 2 top-level constants, got {sorted(decls)}")
 for name, tail in decls.items():
     if "= pyc::cpp::Wire<" not in tail:
         raise SystemExit(
@@ -119,7 +119,7 @@ INC="${ROOT}/.pycircuit_out/toolchain/install/include"
   -o "${OUT}/eval_once_per_eval" \
   "${ROOT}/compiler/mlir/test/Inputs/eval_once_per_eval_driver.cpp"
 
-want='cycles=64 checksum=30896 relay_last=187 o_last=36 konst_last=7'
+want='cycles=64 checksum=35069 relay_last=187 o_last=205 konst_last=7'
 for mode in 0 1; do
   out="$(PYC_SIM_FAST="${mode}" "${OUT}/eval_once_per_eval")"
   if [[ "${out}" != "${want}" ]]; then

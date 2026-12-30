@@ -83,13 +83,13 @@ PY
   -o "${OUT}/eval_comb_pass_gate" \
   "${ROOT}/compiler/mlir/test/Inputs/eval_comb_pass_gate_driver.cpp"
 
-# Golden lines captured from the emitter before the gate existed (HEAD of
-# the once-per-eval work), one per eval mode. The two differ in b: the SCC
-# worklist path (PYC_SIM_FAST=1) settles the wire one call later than the
-# fixpoint fallback here. That is a property of the SCC path, not of this
-# gate; the gate must keep each mode byte-identical to its own golden.
-want0='cycles=64 checksum=89499 relay_last=187 o_last=107 b_last=224 konst_last=7'
-want1='cycles=64 checksum=87931 relay_last=187 o_last=107 b_last=217 konst_last=7'
+# Golden lines captured from the dev emitter with the step() driver, one
+# per eval mode. The two differ in b: the SCC worklist path (PYC_SIM_FAST=1)
+# settles the wire one call later than the fixpoint fallback here. That is a
+# property of the SCC path, not of this gate; the gate must keep each mode
+# byte-identical to its own golden.
+want0='cycles=64 checksum=90566 relay_last=187 o_last=194 b_last=128 konst_last=7'
+want1='cycles=64 checksum=90566 relay_last=187 o_last=194 b_last=121 konst_last=7'
 for mode in 0 1; do
   out="$(PYC_SIM_FAST="${mode}" "${OUT}/eval_comb_pass_gate" | grep -v '^T ')"
   want="${want0}"; [[ "${mode}" == 1 ]] && want="${want1}"

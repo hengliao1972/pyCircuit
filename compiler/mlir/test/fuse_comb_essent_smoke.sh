@@ -89,11 +89,10 @@ module attributes {pyc.frontend.contract = "pycircuit", pyc.top = @EssentDut} {
                   pyc.struct.metrics = "{\22ast_node_count\22:0,\22collection_count\22:0,\22collection_instance_count\22:0,\22estimated_inline_cost\22:0,\22hardware_call_count\22:0,\22instance_count\22:0,\22loop_count\22:0,\22module_call_count\22:0,\22module_family_collection_count\22:0,\22repeat_pressure\22:0,\22repeated_body_clusters\22:[],\22source_loc\22:0,\22state_alloc_count\22:0,\22state_call_count\22:0}",
                   pyc.value_param_types = [], pyc.value_params = [],
                   result_names = ["o2", "o5", "o7"]} {
-    %t = pyc.constant 1 : i1
     %c0 = pyc.constant 0 : i8
-    %r0 = pyc.reg %clk, %rst, %t, %in0, %c0 : i8
-    %r3 = pyc.reg %clk, %rst, %t, %in3, %c0 : i8
-    %r6 = pyc.reg %clk, %rst, %t, %in6, %c0 : i8
+    %r0 = pyc.reg %clk, %rst, %in0, %c0 : i8
+    %r3 = pyc.reg %clk, %rst, %in3, %c0 : i8
+    %r6 = pyc.reg %clk, %rst, %in6, %c0 : i8
     %n0 = pyc.not %r0 : i8
     %n1 = pyc.add %n0, %r0 : i8, i8 -> i8
     %n3 = pyc.not %r3 : i8
@@ -133,10 +132,7 @@ int main() {
     dut.clk = pyc::cpp::Wire<1>(0);
     dut.eval();
     dut.clk = pyc::cpp::Wire<1>(1);
-    dut.eval();
-    dut.tick_sample();
-    dut.tick_commit();
-    dut.eval();
+    dut.step();
     std::printf("%d %llu %llu %llu\n", cyc,
                 static_cast<unsigned long long>(dut.o2.word(0)),
                 static_cast<unsigned long long>(dut.o5.word(0)),

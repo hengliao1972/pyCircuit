@@ -135,24 +135,18 @@ int main() {
     dut.eval();
     readOutputs(dut);
     check(i, "pre-rise", r, d);
-    dut.tick_sample();
-    dut.tick_commit();
-    // The forced invalidation is tagged as state-only (see tick_commit() in
-    // the generated BTop); the helper consumes the tag on the next eval().
-    PYC_TAG("TAG-RISE", dut.u_child__inst_eval_cache_state_dirty, true);
-    PYC_TAG("TAG-RISE-GRAND", dut.u_child__inst->u_grand__inst_eval_cache_state_dirty, true);
+    // The forced invalidation is tagged as state-only by tick_commit() (the
+    // emit checks assert the tag) and consumed by the eval() that closes step().
     r = rst ? 0u : d;  // the rising edge sampled d (reset forces 0)
-    dut.eval();
+    dut.step();
     PYC_TAG("CONSUMED-RISE", dut.u_child__inst_eval_cache_state_dirty, false);
+    PYC_TAG("CONSUMED-RISE-GRAND", dut.u_child__inst->u_grand__inst_eval_cache_state_dirty, false);
     readOutputs(dut);
     check(i, "post-rise", r, d);
     accumulate(1u);
 
     dut.clk = pyc::cpp::Wire<1>(0);
-    dut.tick_sample();
-    dut.tick_commit();
-    PYC_TAG("TAG-FALL", dut.u_child__inst_eval_cache_state_dirty, true);
-    dut.eval();
+    dut.step();
     PYC_TAG("CONSUMED-FALL", dut.u_child__inst_eval_cache_state_dirty, false);
     readOutputs(dut);
     check(i, "post-fall", r, d);

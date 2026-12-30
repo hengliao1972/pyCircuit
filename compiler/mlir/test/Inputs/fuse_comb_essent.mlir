@@ -3,8 +3,8 @@
 func.func @DisjointCones(%clk : !pyc.clock, %rst : !pyc.reset, %a : i8, %b : i8) -> (i8, i8) {
   %t = pyc.constant 1 : i1
   %c0 = pyc.constant 0 : i8
-  %p = pyc.reg %clk, %rst, %t, %a, %c0 : i8
-  %q = pyc.reg %clk, %rst, %t, %b, %c0 : i8
+  %p = pyc.reg %clk, %rst, %a, %c0 : i8
+  %q = pyc.reg %clk, %rst, %b, %c0 : i8
   %p1 = pyc.not %p : i8
   %q1 = pyc.not %q : i8
   %p2 = pyc.add %p1, %p : i8, i8 -> i8
@@ -23,9 +23,9 @@ func.func @MffcAndCoarsen(%clk : !pyc.clock, %rst : !pyc.reset,
                           %in0 : i8, %in3 : i8, %in6 : i8) -> (i8, i8, i8) {
   %t = pyc.constant 1 : i1
   %c0 = pyc.constant 0 : i8
-  %r0 = pyc.reg %clk, %rst, %t, %in0, %c0 : i8
-  %r3 = pyc.reg %clk, %rst, %t, %in3, %c0 : i8
-  %r6 = pyc.reg %clk, %rst, %t, %in6, %c0 : i8
+  %r0 = pyc.reg %clk, %rst, %in0, %c0 : i8
+  %r3 = pyc.reg %clk, %rst, %in3, %c0 : i8
+  %r6 = pyc.reg %clk, %rst, %in6, %c0 : i8
 
   %n0 = pyc.not %r0 : i8
   %n1 = pyc.not %n0 : i8
@@ -47,8 +47,8 @@ func.func @DiamondNoCycle(%clk : !pyc.clock, %rst : !pyc.reset,
                           %x : i8, %y : i8) -> (i8, i8, i8) {
   %t = pyc.constant 1 : i1
   %c0 = pyc.constant 0 : i8
-  %rx = pyc.reg %clk, %rst, %t, %x, %c0 : i8
-  %ry = pyc.reg %clk, %rst, %t, %y, %c0 : i8
+  %rx = pyc.reg %clk, %rst, %x, %c0 : i8
+  %ry = pyc.reg %clk, %rst, %y, %c0 : i8
 
   %top = pyc.xor %rx, %ry : i8, i8 -> i8
   %m1 = pyc.not %top : i8

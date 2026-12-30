@@ -12,7 +12,7 @@ using Dut = pyc::gen::OncePerEval;
 //                     every eval(), in both eval modes)
 //   konst = 7        (constant-driven output port)
 // The reg path through the wire pseudo-cycle (o) is pinned by a golden line
-// in the smoke script, captured from the emitter before this gate existed.
+// in the smoke script, captured from the dev emitter with the step() driver.
 }  // namespace
 
 // Drives @OncePerEval through reset and 64 cycles with a deterministic
@@ -48,13 +48,11 @@ int main() {
       ++fail;
     }
     checksum += relay + 3ull * o + 5ull * konst;
-    // Clock edge: registers take their next value.
+    // Clock edge: registers take their next value (step = eval, tick, eval).
     dut.clk = pyc::cpp::Wire<1>(1);
-    dut.tick_sample();
-    dut.tick_commit();
+    dut.step();
     dut.clk = pyc::cpp::Wire<1>(0);
-    dut.tick_sample();
-    dut.tick_commit();
+    dut.step();
   };
 
   unsigned fail = 0;
