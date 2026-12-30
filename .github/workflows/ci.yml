@@ -66,8 +66,8 @@ jobs:
           fi
 
   # Pick the runner for the remaining jobs: prefer the local self-hosted
-  # runners when at least one is online and idle, otherwise fall back to the
-  # GitHub-hosted runner. Requires the repo secret RUNNERS_READ_TOKEN
+  # runners when at least one is online (busy ones just queue the job), and
+  # fall back to the GitHub-hosted runner only when none is online. Requires the repo secret RUNNERS_READ_TOKEN
   # (fine-grained PAT with Administration: read, or classic PAT with repo scope);
   # when it is missing we fall back to ubuntu-latest so CI keeps working.
   # Fork PRs always run on GitHub-hosted runners (untrusted code).
@@ -96,11 +96,11 @@ jobs:
             echo "runner=ubuntu-latest" >> "$GITHUB_OUTPUT"
             exit 0
           fi
-          idle=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runners?per_page=100" \
-            --jq '[.runners[] | select(.status == "online" and (.busy | not))] | length' 2>/dev/null || true)
-          idle=${idle:-0}
-          echo "online idle self-hosted runners: ${idle}"
-          if [[ "${idle}" -gt 0 ]]; then
+          online=$(gh api "repos/${GITHUB_REPOSITORY}/actions/runners?per_page=100" \
+            --jq '[.runners[] | select(.status == "online")] | length' 2>/dev/null || true)
+          online=${online:-0}
+          echo "online self-hosted runners: ${online}"
+          if [[ "${online}" -gt 0 ]]; then
             echo "runner=self-hosted" >> "$GITHUB_OUTPUT"
           else
             echo "runner=ubuntu-latest" >> "$GITHUB_OUTPUT"
@@ -168,7 +168,25 @@ jobs:
       - name: Install wheel build deps
         run: python -m pip install setuptools wheel
 
+      # Self-hosted image already ships LLVM 19 + build deps; skip the apt.llvm.org
+      # install (and its sudo/non-proxy reachability check) when present.
+      - name: Detect preinstalled LLVM 19
+        id: llvm
+        shell: bash
+        run: |
+          set -euo pipefail
+          bin="/usr/lib/llvm-${LLVM_VERSION}/bin"
+          if [[ -x "${bin}/llvm-config" && -x "${bin}/mlir-tblgen" ]] \
+             && command -v cmake >/dev/null 2>&1 && command -v ninja >/dev/null 2>&1; then
+            echo "LLVM ${LLVM_VERSION} + build deps already present in ${bin}; skipping install"
+            echo "${bin}" >> "$GITHUB_PATH"
+            echo "present=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "present=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - name: Install LLVM 19 + build deps
+        if: steps.llvm.outputs.present != 'true'
         run: |
           set -euxo pipefail
           sudo apt-get update
