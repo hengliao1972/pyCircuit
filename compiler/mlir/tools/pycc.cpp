@@ -167,12 +167,6 @@ static llvm::cl::opt<unsigned> cppPublishBranchThreshold(
     "cpp-publish-branch-threshold",
     llvm::cl::desc("Emit a conditional-branch comb result publish when the result has at least this many marks (0 = always branchless; default 2)"),
     llvm::cl::init(2));
-static llvm::cl::opt<bool> cppCombStats(
-    "comb-stats",
-    llvm::cl::desc("Emit per-partition counters in the C++ model (real "
-                   "evaluations vs. wakes with no input change) and a "
-                   "dumpCombStats() method. Diagnostic only; slows the model"),
-    llvm::cl::init(false));
 
 static llvm::cl::opt<std::string> cppManifestPath(
     "cpp-manifest",
@@ -279,43 +273,6 @@ static llvm::cl::opt<std::string> emitStructuralMode(
     "emit-structural",
     llvm::cl::desc("Structural emission policy for comb fusion: auto|on|off"),
     llvm::cl::init("auto"));
-
-static llvm::cl::opt<std::string> fuseCombPartitionMode(
-    "fuse-comb-partition",
-    llvm::cl::desc("Comb run partitioning mode in pyc-fuse-comb: signature|essent"),
-    llvm::cl::init("signature"));
-
-static llvm::cl::opt<unsigned> fuseCombSmallPartCutoff(
-    "fuse-comb-cutoff",
-    llvm::cl::desc("Small partition size cutoff for ESSENT partitioning in pyc-fuse-comb"),
-    llvm::cl::init(20));
-
-static llvm::cl::opt<unsigned long long> fuseCombEssentMaxCost(
-    "fuse-comb-essent-max-cost",
-    llvm::cl::desc("ESSENT: upper bound on the bit-weighted host cost of one "
-                   "partition in pyc-fuse-comb (0 = unlimited)"),
-    llvm::cl::init(0));
-
-static llvm::cl::opt<unsigned> fuseCombEssentMaxWake(
-    "fuse-comb-essent-max-wake",
-    llvm::cl::desc("ESSENT: upper bound on the number of distinct state "
-                   "sources one partition may read in pyc-fuse-comb (0 = unlimited)"),
-    llvm::cl::init(pyc::kEssentDefaultMaxWake));
-
-static llvm::cl::opt<bool> fuseCombPartitionStats(
-    "fuse-comb-partition-stats",
-    llvm::cl::desc("Print per-run partition counts, max cost and max wake-set "
-                   "size from pyc-fuse-comb to stderr"),
-    llvm::cl::init(false));
-
-static llvm::cl::opt<bool> postFuseEliminateWires(
-    "post-fuse-eliminate-wires",
-    llvm::cl::desc("Run pyc-eliminate-wires again after pyc-fuse-comb: fusion "
-                   "orders partitions topologically, so wires left because "
-                   "their driver sat after the reader can now be replaced by "
-                   "the driver's result, turning polled combs into dirty-driven "
-                   "ones"),
-    llvm::cl::init(false));
 
 static llvm::cl::opt<bool> clFlatten(
     "flatten",
@@ -2487,22 +2444,7 @@ int main(int argc, char **argv) {
     pm.addNestedPass<func::FuncOp>(pyc::createSelectFoldPass());
     pm.addNestedPass<func::FuncOp>(pyc::createEliminateDeadStatePass());
     pm.addPass(std::make_unique<CanonicalizeWorklistPass>());
-    pm.addNestedPass<func::FuncOp>(
-        pyc::createFuseCombPass(fuseCombPartitionMode, fuseCombSmallPartCutoff,
-                                fuseCombEssentMaxCost,
-                                fuseCombEssentMaxWake,
-                                fuseCombPartitionStats));
-    if (postFuseEliminateWires) {
-      // Fusion orders the comb partitions topologically, so a wire whose
-      // driver used to sit after its reader now has its driver upstream of
-      // it.  Every reader is in a pyc.comb of its own (fusion never puts a
-      // wire reader in the comb that drives that wire), so replacing the
-      // read by the driver's result is exact and turns the reader from a
-      // polled comb (called unconditionally, inputs compared every pass)
-      // into a dirty-driven one (called only when woken).  This is what
-      // removes the pseudo-cycles the scheduler otherwise iterates over.
-      pm.addNestedPass<func::FuncOp>(pyc::createEliminateWiresPass());
-    }
+    pm.addNestedPass<func::FuncOp>(pyc::createFuseCombPass());
   }
   pm.addPass(std::make_unique<CanonicalizeWorklistPass>());
   pm.addPass(createCSEPass());
@@ -2773,7 +2715,6 @@ int main(int argc, char **argv) {
       cppEmitOpts.probePlanPath = probePlanPath;
       cppEmitOpts.parallelInstances = cppParallelInstances;
       cppEmitOpts.publishBranchThreshold = cppPublishBranchThreshold;
-      cppEmitOpts.combStats = cppCombStats;
 
       // Collect direct dependencies per module for header includes.
       llvm::StringMap<llvm::SmallVector<std::string>> deps;
@@ -3135,7 +3076,6 @@ int main(int argc, char **argv) {
     cppEmitOpts.probePlanPath = probePlanPath;
     cppEmitOpts.parallelInstances = cppParallelInstances;
     cppEmitOpts.publishBranchThreshold = cppPublishBranchThreshold;
-    cppEmitOpts.combStats = cppCombStats;
     if (failed(pyc::emitCpp(*module, os, cppEmitOpts)))
       return 1;
     if (failed(writeSingleOutputStats()))

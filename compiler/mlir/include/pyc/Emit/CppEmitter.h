@@ -85,10 +85,6 @@ struct CppEmitterOptions {
   // persistent pool).
   unsigned parallelInstances = 1;
   std::string probePlanPath{};
-  // Emit per-partition counters (real evaluations vs. wakes with no input
-  // change) and a dumpCombStats() method.  Diagnostic builds only; the
-  // counters add a store to every fused-comb call.
-  bool combStats = false;
 };
 
 ::mlir::LogicalResult emitCpp(::mlir::ModuleOp module, ::llvm::raw_ostream &os,

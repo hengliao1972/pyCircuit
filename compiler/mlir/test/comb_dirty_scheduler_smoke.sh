@@ -379,33 +379,21 @@ test "$(grep -c 'switch (__builtin_ctzll(_pyc_bits))' "${word_cpp}")" -eq 3
 test "$(grep -c '& _pyc_rest' "${word_cpp}")" -eq 6
 test "$(grep -c 'if (_pyc_comb_dirty.test(3u))' "${word_cpp}")" -eq 2
 test "$(grep -c 'if (_pyc_comb_dirty.test(' "${word_cpp}")" -eq 83
-# eval_comb_pass() hoists the port-only partitions x0/y0 ahead of the fixpoint
-# loop (oncePerEval: their inputs are module ports, so no dispatch can change
-# them); the run members and the singleton take their dirty bit in the
-# dispatcher, and only the polled combs a1, x0, y0 take it at entry to poll
-# their inputs through the polled dispatch guard. The constants are default
-# member initialisers (see the
-# struct declaration), so nothing in the pass assigns them.
-# The child's out comb is an identity comb (it only yields its ports): its
-# result publishes are the change detector, so it takes the dirty bit without
-# polling.
+# eval_comb_pass() assigns the three constants once ahead of the passes, the
+# run members and the singleton take their dirty bit in the dispatcher, and
+# only the polled combs a1, x0, y0 poll their inputs in the guarded call (the
+# child's out comb polls its ports the same way).
 word_pass="$(sed -n '/^  inline void eval_comb_pass() {$/,/^  }$/p' "${word_cpp}")"
-printf '%s\n' "${word_pass}" | sed -n '2p' | grep -q '^    // Eval-invariant work: port-only partitions\.$'
-test "$(printf '%s\n' "${word_pass}" | sed -n '3,16p' | grep -c '^        eval_comb_[0-9]*();$')" -eq 2
-printf '%s\n' "${word_pass}" | sed -n '19p' | grep -q '^    for (unsigned _pyc_iter = 0; ; ++_pyc_iter) {$'
-test "$(printf '%s\n' "${word_pass}" | grep -c 'pyc_constant_')" -eq 0
-# Constants: one default member initialiser each, no bare `{}` declaration.
-# Four in the file: three in the top module and one in the child.
-test "$(grep -c '^  pyc::cpp::Wire<[0-9]*> pyc_constant_[0-9]* = pyc::cpp::Wire<[0-9]*>[({]' "${word_cpp}")" -eq 4
-test "$(grep -c '^  pyc::cpp::Wire<[0-9]*> pyc_constant_[0-9]*{};' "${word_cpp}")" -eq 0
+test "$(printf '%s\n' "${word_pass}" | sed -n '2,4p' | grep -c 'pyc_constant_[0-9]* = pyc::cpp::Wire<')" -eq 3
+printf '%s\n' "${word_pass}" | sed -n '5p' | grep -q '^    for (unsigned _pyc_iter = 0; ; ++_pyc_iter) {$'
+test "$(printf '%s\n' "${word_pass}" | grep -c 'pyc_constant_')" -eq 3
 test "$(printf '%s\n' "${word_pass}" | grep -c '_pyc_comb_dirty.take([0-9]*u); eval_comb_')" -eq 80
 test "$(printf '%s\n' "${word_pass}" | grep -c '^      _pyc_comb_dirty.take([0-9]*u);$')" -eq 1
 test "$(printf '%s\n' "${word_pass}" | grep -c 'const std::uint64_t _pyc_comb_guard = ')" -eq 3
 test "$(printf '%s\n' "${word_pass}" | grep -c '^        eval_comb_[0-9]*();$')" -eq 3
-# Each polled comb guards every call site (pass and SCC path); the child's
-# out comb is an identity comb and takes its dirty bit without polling.
-test "$(grep -c 'const std::uint64_t _pyc_comb_guard = ' "${word_cpp}")" -eq 6
-test "$(grep -c '(void)_pyc_comb_dirty.take(0u);' "${word_cpp}")" -eq 1
+# Each polled comb guards every call site (pass and SCC path), and the child's
+# out comb polls its ports in eval().
+test "$(grep -c 'const std::uint64_t _pyc_comb_guard = ' "${word_cpp}")" -eq 7
 if grep -q '_pyc_comb_inputs_changed' "${word_cpp}"; then
   echo "fail: word dispatch fixture kept the old comb guard form" >&2
   exit 1
@@ -417,18 +405,6 @@ if grep -q '_pyc_comb_1_input_1' "${word_cpp}"; then
   exit 1
 fi
 grep -q '(_pyc_comb_1_input_0 != a)' "${word_cpp}"
-# The child instance's output sweep is gated on a cache miss: a child that was
-# not re-evaluated has not written its outputs, so every compare would be
-# equal. The early return sits between the input cache (#endif of its block)
-# and the first output compare, and is compiled out in the no-cache build.
-child_helper="$(sed -n '/^  inline bool eval_instance_cached_0() {$/,/^  }$/p' "${word_cpp}" | head -n 80)"
-printf '%s\n' "${child_helper}" | grep -q '^    #ifndef PYC_DISABLE_INSTANCE_EVAL_CACHE$'
-printf '%s\n' "${child_helper}" | grep -q '^    if (!u_child__inst_eval_cache_changed) {$'
-printf '%s\n' "${child_helper}" | grep -A2 '^    if (!u_child__inst_eval_cache_changed) {$' | grep -q '^      return false;$'
-# The gate must precede the sweep, not sit inside it.
-gate_line="$(printf '%s\n' "${child_helper}" | grep -n '^    if (!u_child__inst_eval_cache_changed) {$' | cut -d: -f1)"
-sweep_line="$(printf '%s\n' "${child_helper}" | grep -n 'pyc_instance_[0-9]* != u_child__inst->' | head -n 1 | cut -d: -f1)"
-test -n "${gate_line}" && test -n "${sweep_line}" && test "${gate_line}" -lt "${sweep_line}"
 if grep -q '_pyc_comb_should_eval' "${word_cpp}"; then
   echo "fail: a dispatched comb still takes its own dirty bit at entry" >&2
   exit 1
