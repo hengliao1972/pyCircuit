@@ -348,6 +348,9 @@ LogicalResult CppFuncEmitter::analyzeStateLoops() {
       return node.operation->emitError(
           "C++ emitter cannot map schedule node to a supported execution or state-source unit");
   }
+  // Decided here (not at eval emission) because the dirty set capacity and
+  // the primitive dirty bits depend on which eval path the function takes.
+  hasFullTopo = topoOrderOps(/*includePrims=*/true, fullOrdered);
   return success();
 }
 
@@ -428,12 +431,6 @@ LogicalResult CppFuncEmitter::analyzeEvalGateAndInstances() {
       }
     }
     os << "\n";
-  }
-
-  if (!combs.empty()) {
-    os << "  // Runtime-owned local fused-comb dirty set.\n";
-    os << "  pyc::cpp::DirtyBitset<" << combs.size()
-       << "> _pyc_comb_dirty{};\n";
   }
 
   if (evalGateOn) {
@@ -531,6 +528,25 @@ LogicalResult CppFuncEmitter::analyzeEvalGateAndInstances() {
         instName = sanitizeId(*nameAttr);
       asyncMemNMInstName.try_emplace(mem.getOperation(), instName);
     }
+  }
+
+  assignInlinePrimDirtyBits();
+  if (dirtyBits > 0) {
+    os << "  // Runtime-owned dirty set: fused combs, then (no-topo path) the eval\n";
+    os << "  // primitives on a fresh 64-bit word after the combs.\n";
+    os << "  pyc::cpp::DirtyBitset<" << dirtyBits
+       << "> _pyc_comb_dirty{};\n";
+  }
+  if (primsInline) {
+    // Inputs of an eval primitive that no dirty bit covers (module inputs,
+    // constants) are polled through snapshots, exactly like a comb.
+    for (Operation *prim : inlinePrims) {
+      unsigned k = combIndex.lookup(prim);
+      for (auto [i, input] : primBoundaryInputs(primEvalInputs(prim)))
+        os << "  " << cppType(input.getType()) << " _pyc_prim_" << k
+           << "_input_" << i << "{};\n";
+    }
+    os << "\n";
   }
 
   os << "  static constexpr bool _pyc_has_fall = false";

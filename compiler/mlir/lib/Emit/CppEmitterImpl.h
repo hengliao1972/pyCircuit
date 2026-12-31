@@ -73,7 +73,8 @@ void computeUniqueExtPortNames(pyc::ExtModuleOp ext,
                                std::vector<std::string> &outNames);
 bool isDirtyDrivenInput(mlir::Value input);
 void emitCombRunDispatch(llvm::ArrayRef<unsigned> combIndices,
-                         llvm::StringRef indent, llvm::raw_ostream &os);
+                          llvm::StringRef indent, llvm::raw_ostream &os,
+                          llvm::ArrayRef<unsigned> primIndices = {});
 bool hasDirtyPolledBoundaryInput(pyc::CombOp comb);
 bool isPlainEmittedName(llvm::StringRef name);
 
@@ -239,6 +240,32 @@ public:
   mlir::LogicalResult emitEval();
   mlir::LogicalResult emitTick();
 
+  // Topological order over the IR ops (optionally including the primitives
+  // evaluated during eval()); false when the op graph has a cycle.
+  bool topoOrderOps(bool includePrims,
+                    llvm::SmallVector<mlir::Operation *> &ordered);
+  // Assign dirty bits to the eval primitives (instance/fifo/async_fifo/
+  // async_mem) so the no-topo path can trigger them from the dirty set like
+  // combs; must run after the combs have their indices.
+  void assignInlinePrimDirtyBits();
+  // Dirty-bit triggered evaluation of one eval primitive, emitted inline in
+  // eval_comb_pass() at the primitive's schedule position.
+  void emitPrimDirtyEval(mlir::Operation *op, llvm::StringRef indent);
+  // Boundary inputs (no dirty bit, can change: module inputs) of one eval
+  // primitive, as (snapshot position, value); constants are left out.
+  llvm::SmallVector<std::pair<unsigned, mlir::Value>> primBoundaryInputs(
+      const llvm::SmallVector<std::pair<unsigned, mlir::Value>> &inputs);
+  // Body of eval_prim_<k>() for one eval primitive (take, snapshots, eval,
+  // output wake); emitted once per primitive ahead of eval_comb_pass().
+  void emitPrimEvalBody(
+      mlir::Operation *op, unsigned k,
+      llvm::ArrayRef<std::pair<unsigned, mlir::Value>> boundary,
+      llvm::StringRef body);
+  // Inputs an eval primitive reads combinationally, as (position, value) in
+  // one stable order shared by the snapshot declaration and the guard.
+  llvm::SmallVector<std::pair<unsigned, mlir::Value>> primEvalInputs(
+      mlir::Operation *op);
+
   // Bindings shared by the member, constructor and tick emission.
   std::tuple<std::string, std::string, std::string> delayBinding(pyc::DelayLineOp delay);
   std::pair<std::string, std::string> probePendingNext(pyc::RegOp r);
@@ -297,7 +324,14 @@ private:
   llvm::SmallVector<unsigned, 4> fusedResetSignals;
   // NM names, filled post-sort.
   llvm::DenseMap<mlir::Operation *, std::string> syncMemNMInstName;
+  // combIndex doubles as the dirty-bit index table: combs own
+  // [0, combs.size()), and on the no-topo path the eval primitives own the
+  // bits after the first 64-bit boundary past the combs (so no dirty word mixes
+  // comb and primitive bits).
   llvm::DenseMap<mlir::Operation *, unsigned> combIndex;
+  unsigned dirtyBits = 0;
+  bool primsInline = false;
+  llvm::SmallVector<mlir::Operation *, 16> inlinePrims;
   bool evalGateOn = false;
   llvm::SmallVector<unsigned> evalGateArgs;
   std::vector<InstInfo> instInfos;

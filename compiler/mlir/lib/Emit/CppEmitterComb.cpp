@@ -5,8 +5,10 @@ using namespace mlir;
 namespace pyc {
 namespace cpp_emit {
 
-// Fanout wake of `value` as sorted (comb dirty word, OR mask) pairs, merged
-// per word: up to 64 combs sharing a dirty word collapse to one store.
+// Fanout wake of `value` as sorted (dirty word, OR mask) pairs, merged per
+// word: up to 64 consumers sharing a dirty word collapse to one store. A
+// target is whatever the index table maps (combs, plus the eval primitives on
+// the no-topo path); state sources without a dirty bit are skipped.
 // Appends to `out` without merging across prior entries.
 void collectFanoutWordMasks(
     Value value, const EmissionSchedule &schedule,
@@ -19,11 +21,10 @@ void collectFanoutWordMasks(
   llvm::SmallSet<unsigned, 8> uniqueFanouts;
   for (uint64_t targetId : schedule.nodes[sourceIt->second].fanout) {
     const EmissionScheduleNode &target = schedule.nodes[targetId];
-    if (!isa<pyc::CombOp>(target.operation))
-      continue;
     auto it = combIndices.find(target.operation);
-    if (it != combIndices.end())
-      uniqueFanouts.insert(it->second);
+    if (it == combIndices.end())
+      continue;
+    uniqueFanouts.insert(it->second);
   }
   llvm::SmallVector<unsigned> fanouts(uniqueFanouts.begin(),
                                       uniqueFanouts.end());
@@ -126,10 +127,13 @@ bool isDirtyDrivenInput(Value input) {
 // otherwise take the run's lowest set member bit until none is left. Bits at
 // or below the dispatched one are dropped for this visit, so each member runs
 // at most once per pass, exactly like one test per comb.
-// The dispatcher takes the member's dirty bit before calling it.
+// The dispatcher takes the member's dirty bit before calling it. A member
+// listed in `primIndices` is an inline eval primitive and calls
+// eval_prim_<k>() instead of eval_comb_<k>().
 void emitCombRunDispatch(llvm::ArrayRef<unsigned> combIndices,
-                                llvm::StringRef indent,
-                                llvm::raw_ostream &os) {
+                                 llvm::StringRef indent,
+                                 llvm::raw_ostream &os,
+                                 llvm::ArrayRef<unsigned> primIndices) {
   const unsigned word = combIndices.front() / 64;
   std::uint64_t mask = 0;
   for (unsigned index : combIndices)
@@ -144,9 +148,12 @@ void emitCombRunDispatch(llvm::ArrayRef<unsigned> combIndices,
   os << indent
      << "    _pyc_rest = ~((std::uint64_t{2} << __builtin_ctzll(_pyc_bits)) - 1);\n";
   os << indent << "    switch (__builtin_ctzll(_pyc_bits)) {\n";
-  for (unsigned index : combIndices)
+  for (unsigned index : combIndices) {
+    const bool isPrim = llvm::is_contained(primIndices, index);
     os << indent << "    case " << index % 64 << ": _pyc_comb_dirty.take(" << index
-       << "u); eval_comb_" << index << "(); break;\n";
+       << "u); " << (isPrim ? "eval_prim_" : "eval_comb_") << index
+       << "(); break;\n";
+  }
   os << indent << "    }\n";
   os << indent << "  }\n";
   os << indent << "}\n";

@@ -555,6 +555,10 @@ LogicalResult CppFuncEmitter::emitTick() {
     for (unsigned i = 0; i < instInfos.size(); ++i) {
       if (i < instHasSequentialCallee.size() && instHasSequentialCallee[i]) {
         os << "    " << instInfos[i].member << "_eval_cache_valid = false;\n";
+        // Its internal state moved with no input change: wake its dirty bit.
+        if (primsInline)
+          os << "    _pyc_comb_dirty.mark(" << combIndex.lookup(instInfos[i].op.getOperation())
+             << "u);\n";
       }
     }
   }

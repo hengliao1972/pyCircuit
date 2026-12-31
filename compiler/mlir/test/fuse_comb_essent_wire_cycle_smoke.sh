@@ -218,17 +218,17 @@ if not all(ai > r for ai in assigns for r in reads):
 print("B.4 wire survives as a late driver across the instance boundary")
 PY
 
-# 5. Signature needs a fixpoint loop here (control); ESSENT emits none.
+# 5. Signature needs a fixpoint loop here (control).  For ESSENT the
+#    discriminator is the comb dispatch order checked below: with the
+#    eval primitives inline in the comb pass (one dirty set), the pass
+#    repeat is emitted whenever a primitive feeds an earlier comb, which
+#    this black-box fixture does (the instance reads comb 2 and wakes
+#    comb 1), so the loop text itself no longer distinguishes the modes.
 if ! grep -q '_pyc_iter = 0; ;' "${OUT}/sig/EssentBlackboxWireCycle.cpp"; then
   echo "fail(B.5): signature mode no longer emits a fixpoint loop for the black-box fixture; the control is void" >&2
   exit 1
 fi
-if grep -q '_pyc_iter = 0; ;' "${OUT}/essent/EssentBlackboxWireCycle.cpp"; then
-  echo "fail(B.5): ESSENT emitted a fixpoint loop for a wire crossing a black-box boundary" >&2
-  grep -n '_pyc_iter = 0' "${OUT}/essent/EssentBlackboxWireCycle.cpp" >&2
-  exit 1
-fi
-# Driver before reader in the single comb pass.  The wire-free schedule
+# Driver before reader in the comb pass.  The wire-free schedule
 # names each comb's inputs by the producing comb's output variable
 # (pyc_comb_N), and a comb re-dirties its consumers with
 # `markWordUnchecked(w, m)` whose bit k is consumer comb k.  The dispatch

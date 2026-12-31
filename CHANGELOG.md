@@ -4,6 +4,13 @@ This project is still in an early prototype stage; APIs and generated outputs ma
 
 ## Unreleased
 
+- C++ emitter: on the cyclic-graph path, evaluate instances, FIFOs, async FIFOs
+  and async memories from the same dirty set as the fused combinational groups:
+  each primitive owns a dirty bit after the comb bits, producers mark it through
+  their fanout, and `eval_comb_pass()` runs it when its bit or a polled boundary
+  input changed. The separate primitive fixed-point/SCC phase after
+  `eval_comb_pass()` and the `PYC_SIM_FAST` / `PYC_DISABLE_SCC_WORKLIST_EVAL`
+  switches are removed.
 - C++ emitter: refresh delay-tap wires at the entry of `eval()`, before the early return of the unchanged-input gate. A register sampling a tap used to take the value of an older commit when no combinational group was dirty after an edge.
 - Replace `pyc.byte_mem` with `pyc.async_mem_nm` (N combinational read ports x M synchronous write ports) and add optional static `init` to `async_mem_nm` / `sync_mem_nm`.
 - C++ emitter: reevaluate fused combinational logic only when an input changes.

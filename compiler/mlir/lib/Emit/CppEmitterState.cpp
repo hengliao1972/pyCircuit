@@ -155,23 +155,9 @@ LogicalResult CppFuncEmitter::emitBindings() {
     std::uint64_t stages = 2;
     if (auto st = s->getAttrOfType<IntegerAttr>("stages"))
       stages = st.getValue().getZExtValue();
-    os << "  pyc::cpp::pycCdcSync<" << w << ", " << stages << "> " << nt.get(s.getOut()) << "_inst;\n";
+  os << "  pyc::cpp::pycCdcSync<" << w << ", " << stages << "> " << nt.get(s.getOut()) << "_inst;\n";
   }
-  os << "  bool _pyc_sim_fast_enable = false;\n";
   os << "\n";
-  os << "  static bool _pyc_parse_bool_env(const char *name, bool dflt = false) {\n";
-  os << "    const char *v = std::getenv(name);\n";
-  os << "    if (!v || !*v)\n";
-  os << "      return dflt;\n";
-  os << "    if (v[0] == '0')\n";
-  os << "      return false;\n";
-  os << "    if (v[0] == '1')\n";
-  os << "      return true;\n";
-  os << "    return dflt;\n";
-  os << "  }\n\n";
-  os << "  void _pyc_init_runtime_controls() {\n";
-  os << "    _pyc_sim_fast_enable = _pyc_parse_bool_env(\"PYC_SIM_FAST\", false);\n";
-  os << "  }\n\n";
 
   hasPrimitiveBindings =
                         !regs.empty() || !delayLines.empty() || !syncMemNMs.empty() || !asyncMemNMs.empty();
@@ -229,11 +215,18 @@ LogicalResult CppFuncEmitter::emitConstructor() {
        << nt.get(s.getIn()) << ", " << nt.get(s.getOut()) << ")";
   }
   os << " {\n";
-  if (!combs.empty()) {
-    // The only guarantee that every comb runs on its first eval.
+  if (dirtyBits > 0) {
+    // The only guarantee that every comb (and, on the no-topo path, every
+    // eval primitive) runs on its first eval. The alignment gap between the
+    // combs and the primitives stays clean: nothing ever takes those bits.
     os << "    for (unsigned _pyc_id = 0; _pyc_id < " << combs.size()
        << "u; ++_pyc_id)\n";
     os << "      _pyc_comb_dirty.mark(_pyc_id);\n";
+    if (primsInline) {
+      os << "    for (unsigned _pyc_id = " << combs.size()
+         << "u; _pyc_id < " << dirtyBits << "u; ++_pyc_id)\n";
+      os << "      _pyc_comb_dirty.mark(_pyc_id);\n";
+    }
   }
   for (auto r : regs) {
     unsigned w = bitWidth(r.getQ().getType());
@@ -406,7 +399,6 @@ LogicalResult CppFuncEmitter::emitConstructor() {
   }
   if (hasPrimitiveBindings)
     os << "    _pyc_validate_primitive_bindings();\n";
-  os << "    _pyc_init_runtime_controls();\n";
   if (!fusedRegLoopIds.empty() && !combs.empty())
     os << "    _pyc_fused_register();\n";
   os << "    #ifdef PYC_ENABLE_CTOR_EVAL\n";
