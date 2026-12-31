@@ -144,7 +144,18 @@ if(TARGET MLIRRegisterAllPasses)
 endif()
 set(PYC_OPT_BUILT 1)
 
-add_executable(pycc tools/pycc.cpp lib/Emit/VerilogEmitter.cpp lib/Emit/CppEmitter.cpp)
+add_executable(pycc tools/pycc.cpp lib/Emit/VerilogEmitter.cpp
+  lib/Emit/CppEmitter.cpp
+  lib/Emit/CppEmitterSupport.cpp
+  lib/Emit/CppEmitterExpr.cpp
+  lib/Emit/CppEmitterComb.cpp
+  lib/Emit/CppEmitterMembers.cpp
+  lib/Emit/CppEmitterAnalyze.cpp
+  lib/Emit/CppEmitterState.cpp
+  lib/Emit/CppEmitterEvalCombPass.cpp
+  lib/Emit/CppEmitterInstanceEval.cpp
+  lib/Emit/CppEmitterEval.cpp
+  lib/Emit/CppEmitterTick.cpp)
 llvm_update_compile_flags(pycc)
 set_target_properties(pycc PROPERTIES
   RUNTIME_OUTPUT_DIRECTORY "${CMAKE_BINARY_DIR}/bin"
