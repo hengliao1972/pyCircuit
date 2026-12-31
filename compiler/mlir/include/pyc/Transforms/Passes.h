@@ -11,18 +11,30 @@
 
 namespace pyc {
 
+// Default ESSENT wake-set budget: the number of distinct state sources one
+// partition may read. Override it with the essent-max-wake option.
+inline constexpr unsigned kEssentDefaultMaxWake = 32;
+
 std::unique_ptr<::mlir::Pass> createCombCanonicalizePass();
 std::unique_ptr<::mlir::Pass> createSelectFoldPass();
 std::unique_ptr<::mlir::Pass> createInlineFunctionsPass();
-enum class FuseCombPartition { Signature, Gsim };
+enum class FuseCombPartition { Signature, Gsim, Essent };
 
 struct FuseCombGsimOptions {
   unsigned maxSupernodeSize = 32;
 };
 
+struct FuseCombEssentOptions {
+  unsigned smallPartCutoff = 20;
+  std::uint64_t maxCost = 0;
+  unsigned maxWake = kEssentDefaultMaxWake;
+  bool stats = false;
+};
+
 struct FuseCombOptions {
   FuseCombPartition partition = FuseCombPartition::Signature;
   FuseCombGsimOptions gsim;
+  FuseCombEssentOptions essent;
 };
 
 llvm::StringRef fuseCombPartitionName(FuseCombPartition partition);
