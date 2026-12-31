@@ -306,7 +306,7 @@ endmodule
 
 ## 7. C++ 发射器与仿真模型
 
-文件：`compiler/mlir/lib/Emit/CppEmitter.cpp`；生成代码依赖 `runtime/cpp/` 头文件库。
+文件：`compiler/mlir/lib/Emit/CppEmitter.cpp`（入口）与同目录的 `CppEmitter*.cpp`（按发射阶段分文件，共享声明在 `CppEmitterImpl.h`）；生成代码依赖 `runtime/cpp/` 头文件库。
 
 ### 生成结构
 
