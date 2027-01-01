@@ -159,10 +159,21 @@ void emitCombRunDispatch(llvm::ArrayRef<unsigned> combIndices,
   os << indent << "}\n";
 }
 
+// The module input port behind an alias chain, if the value is one. A port
+// is fixed for the whole eval(), so eval() compares it once at entry and
+// marks the combs that read it (see CppFuncEmitter::portScans).
+mlir::BlockArgument getPortArgument(mlir::Value input) {
+  while (mlir::Value target = getValueCppAliasTarget(input))
+    input = target;
+  return mlir::dyn_cast<mlir::BlockArgument>(input);
+}
+
+bool isCombPolledInput(mlir::Value input) {
+  return !isDirtyDrivenInput(input) && !getPortArgument(input);
+}
+
 bool hasDirtyPolledBoundaryInput(pyc::CombOp comb) {
-  return llvm::any_of(comb.getInputs(), [](Value input) {
-    return !isDirtyDrivenInput(input);
-  });
+  return llvm::any_of(comb.getInputs(), isCombPolledInput);
 }
 
 // Branchless polls may only assign a plain emitted name (a Wire member or a
@@ -183,7 +194,7 @@ void emitGuardedCombCall(pyc::CombOp comb, unsigned idx,
   llvm::SmallVector<std::pair<unsigned, Value>> boundary;
   bool allPlain = true;
   for (auto [inputIndex, input] : llvm::enumerate(comb.getInputs())) {
-    if (isDirtyDrivenInput(input))
+    if (!isCombPolledInput(input))
       continue;
     boundary.emplace_back(inputIndex, input);
     allPlain &= isPlainEmittedName(nt.get(input));

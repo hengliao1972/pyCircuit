@@ -223,11 +223,25 @@ LogicalResult CppFuncEmitter::emitEval() {
          << ";\n";
     }
   }
+  // A changed input port marks the combs that read it.
+  llvm::DenseSet<unsigned> scannedPorts;
+  for (const auto &scan : portScans) {
+    scannedPorts.insert(scan.argIndex);
+    os << "    if (" << nt.get(f.getArgument(scan.argIndex)) << " != _pyc_port_in_"
+       << scan.argIndex << ") {\n";
+    os << "      _pyc_port_in_" << scan.argIndex << " = "
+       << nt.get(f.getArgument(scan.argIndex)) << ";\n";
+    for (auto [word, mask] : scan.words)
+      os << "      _pyc_comb_dirty.markWordUnchecked(" << word << "u, 0x"
+         << llvm::utohexstr(mask) << "ull);\n";
+    os << "    }\n";
+  }
   if (evalGateOn) {
     os << "    const std::uint64_t _pyc_eval_gate_miss = !_pyc_eval_gate_valid | !_pyc_comb_dirty.empty()";
     for (unsigned argIndex : evalGateArgs)
-      os << "\n        | (_pyc_eval_gate_in_" << argIndex << " != "
-         << nt.get(f.getArgument(argIndex)) << ")";
+      if (!scannedPorts.contains(argIndex))
+        os << "\n        | (_pyc_eval_gate_in_" << argIndex << " != "
+           << nt.get(f.getArgument(argIndex)) << ")";
     os << ";\n";
     os << "    if (_pyc_eval_gate_miss == 0) {\n";
     emitOutputPublish("      ");
@@ -289,8 +303,9 @@ LogicalResult CppFuncEmitter::emitEval() {
   emitOutputPublish("    ");
   if (evalGateOn) {
     for (unsigned argIndex : evalGateArgs)
-      os << "    _pyc_eval_gate_in_" << argIndex << " = "
-         << nt.get(f.getArgument(argIndex)) << ";\n";
+      if (!scannedPorts.contains(argIndex))
+        os << "    _pyc_eval_gate_in_" << argIndex << " = "
+           << nt.get(f.getArgument(argIndex)) << ";\n";
     os << "    _pyc_eval_gate_valid = true;\n";
   }
 
