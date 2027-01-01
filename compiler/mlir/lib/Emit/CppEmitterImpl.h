@@ -76,6 +76,8 @@ void emitCombRunDispatch(llvm::ArrayRef<unsigned> combIndices,
                           llvm::StringRef indent, llvm::raw_ostream &os,
                           llvm::ArrayRef<unsigned> primIndices = {});
 bool hasDirtyPolledBoundaryInput(pyc::CombOp comb);
+mlir::BlockArgument getPortArgument(mlir::Value input);
+bool isCombPolledInput(mlir::Value input);
 bool isPlainEmittedName(llvm::StringRef name);
 
 struct NameTable {
@@ -333,6 +335,13 @@ private:
   bool primsInline = false;
   llvm::SmallVector<mlir::Operation *, 16> inlinePrims;
   bool evalGateOn = false;
+  // Input ports read by combs: the port snapshot and, per dirty word, the
+  // combs to mark when the port changes.
+  struct PortScan {
+    unsigned argIndex;
+    llvm::SmallVector<std::pair<unsigned, std::uint64_t>> words;
+  };
+  llvm::SmallVector<PortScan> portScans;
   llvm::SmallVector<unsigned> evalGateArgs;
   std::vector<InstInfo> instInfos;
   llvm::DenseMap<mlir::Operation *, unsigned> instIndex;

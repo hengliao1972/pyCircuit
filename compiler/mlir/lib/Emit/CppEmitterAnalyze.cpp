@@ -420,16 +420,43 @@ LogicalResult CppFuncEmitter::analyzeEvalGateAndInstances() {
               !readsStateDirectlyAny(cdcSyncs);
 
   // Change-driven inputs use producer activity; external boundaries are polled.
+  // An input port is compared once per eval() and marks the combs that read
+  // it; every other polled input keeps a per-comb snapshot.
+  llvm::DenseMap<unsigned, llvm::SmallVector<std::uint64_t>> portWords;
+  const unsigned numWords = static_cast<unsigned>((combs.size() + 63) / 64);
   if (!combs.empty()) {
     os << "  // Per-comb input snapshots for change-driven evaluation.\n";
     for (auto [index, comb] : llvm::enumerate(combs)) {
       for (auto [inputIndex, input] : llvm::enumerate(comb.getInputs())) {
         if (isDirtyDrivenInput(input))
           continue;
+        if (auto port = getPortArgument(input)) {
+          auto &words = portWords[port.getArgNumber()];
+          if (words.empty())
+            words.assign(numWords, 0);
+          words[index / 64] |= std::uint64_t{1} << (index % 64);
+          continue;
+        }
         os << "  " << cppType(input.getType()) << " _pyc_comb_" << index
            << "_input_" << inputIndex << "{};\n";
       }
     }
+  }
+  if (!portWords.empty()) {
+    os << "  // Input-port snapshots for the eval() entry scan.\n";
+    llvm::SmallVector<unsigned> ports(llvm::map_range(portWords, [](auto &it) { return it.first; }));
+    llvm::sort(ports);
+    for (unsigned argIndex : ports) {
+      os << "  " << cppType(f.getArgument(argIndex).getType()) << " _pyc_port_in_"
+         << argIndex << "{};\n";
+      llvm::SmallVector<std::pair<unsigned, std::uint64_t>> words;
+      for (auto [w, mask] : llvm::enumerate(portWords[argIndex]))
+        if (mask)
+          words.emplace_back(static_cast<unsigned>(w), mask);
+      portScans.push_back({argIndex, std::move(words)});
+    }
+    os << "\n";
+  } else if (!combs.empty()) {
     os << "\n";
   }
 
