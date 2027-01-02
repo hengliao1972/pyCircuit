@@ -3,6 +3,8 @@
 #include <array>
 #include <cstdint>
 #include <cstring>
+#include <tuple>
+#include <utility>
 
 #include "pyc_bits.hpp"
 
@@ -57,7 +59,7 @@ inline void xor_fold(const Wire<Width> &w, std::uint64_t &acc) {
 
 template <unsigned Width>
 inline std::size_t wire_bytes() {
-  return Wire<Width>::kWords * sizeof(std::uint64_t);
+  return Wire<Width>::kWords * sizeof(typename Wire<Width>::storage_type);
 }
 
 } // namespace detail
@@ -67,32 +69,25 @@ class InputFingerprint {
 public:
   static constexpr std::size_t kTotalWords = ((Wire<Widths>::kWords + ... + 0));
 
-  explicit InputFingerprint(const Wire<Widths> &...wires)
-      : ptrs_{wires.data()...}, sizes_{Wire<Widths>::kWords...} {
+  // Reads go through Wire::word(): the backing storage of narrow wires is a
+  // single byte, so a raw uint64_t view of data() is not available.
+  explicit InputFingerprint(const Wire<Widths> &...wires) : wires_{&wires...} {
     do_capture();
   }
 
   bool changed() const {
     std::uint64_t h = 0;
     std::size_t idx = 0;
-    auto fold = [&](const std::uint64_t *p, unsigned nw) {
-      for (unsigned i = 0; i < nw; i++)
-        h ^= p[i] * (0x9E3779B97F4A7C15ULL + idx++);
-    };
-    for (unsigned k = 0; k < sizeof...(Widths); k++)
-      fold(ptrs_[k], sizes_[k]);
-
+    walk([&](std::uint64_t v) { h ^= v * (0x9E3779B97F4A7C15ULL + idx++); });
     if (h != hash_)
       return true;
 
     idx = 0;
-    for (unsigned k = 0; k < sizeof...(Widths); k++) {
-      if (std::memcmp(ptrs_[k], &snapshot_[idx],
-                      sizes_[k] * sizeof(std::uint64_t)) != 0)
-        return true;
-      idx += sizes_[k];
-    }
-    return false;
+    bool diff = false;
+    walk([&](std::uint64_t v) {
+      diff |= v != snapshot_[idx++];
+    });
+    return diff;
   }
 
   void capture() { do_capture(); }
@@ -104,21 +99,31 @@ public:
   }
 
 private:
+  template <typename F>
+  void walk(F &&f) const {
+    walk_impl(f, std::make_index_sequence<sizeof...(Widths)>{});
+  }
+  template <typename F, std::size_t... Is>
+  void walk_impl(F &f, std::index_sequence<Is...>) const {
+    (walk_one<Widths>(f, std::get<Is>(wires_)), ...);
+  }
+  template <unsigned W, typename F>
+  static void walk_one(F &f, const Wire<W> *w) {
+    for (unsigned i = 0; i < Wire<W>::kWords; i++)
+      f(w->word(i));
+  }
+
   void do_capture() {
     hash_ = 0;
     std::size_t idx = 0;
-    std::size_t fold_idx = 0;
-    for (unsigned k = 0; k < sizeof...(Widths); k++) {
-      for (unsigned i = 0; i < sizes_[k]; i++) {
-        snapshot_[idx] = ptrs_[k][i];
-        hash_ ^= ptrs_[k][i] * (0x9E3779B97F4A7C15ULL + fold_idx++);
-        idx++;
-      }
-    }
+    walk([&](std::uint64_t v) {
+      snapshot_[idx] = v;
+      hash_ ^= v * (0x9E3779B97F4A7C15ULL + idx);
+      idx++;
+    });
   }
 
-  const std::uint64_t *ptrs_[sizeof...(Widths)];
-  unsigned sizes_[sizeof...(Widths)];
+  std::tuple<const Wire<Widths> *...> wires_;
   std::uint64_t hash_ = 0;
   std::uint64_t snapshot_[kTotalWords]{};
 };

@@ -13,7 +13,6 @@
 #include "pyc_bits.hpp"
 #include "pyc_trace_bin.hpp"
 #include "pyc_vcd.hpp"
-#include "pyc_vec.hpp"
 
 namespace pyc::cpp {
 
@@ -56,23 +55,10 @@ template <typename T>
 struct has_eval<T, std::void_t<decltype(std::declval<T &>().eval())>> : std::true_type {};
 
 template <typename T, typename = void>
-struct has_transfer : std::false_type {};
+struct has_step : std::false_type {};
 
 template <typename T>
-struct has_transfer<T, std::void_t<decltype(std::declval<T &>().transfer())>> : std::true_type {};
-
-// DUT may provide split posedge/negedge tick for faster simulation.
-template <typename T, typename = void>
-struct has_tick_posedge : std::false_type {};
-
-template <typename T>
-struct has_tick_posedge<T, std::void_t<decltype(std::declval<T &>().tick_posedge())>> : std::true_type {};
-
-template <typename T, typename = void>
-struct has_tick_negedge : std::false_type {};
-
-template <typename T>
-struct has_tick_negedge<T, std::void_t<decltype(std::declval<T &>().tick_negedge())>> : std::true_type {};
+struct has_step<T, std::void_t<decltype(std::declval<T &>().step())>> : std::true_type {};
 
 template <typename T>
 inline void maybe_comb(T &dut) {
@@ -83,30 +69,6 @@ inline void maybe_comb(T &dut) {
   }
 }
 
-template <typename T>
-inline void maybe_transfer(T &dut) {
-  if constexpr (has_transfer<T>::value) {
-    dut.transfer();
-  }
-}
-
-template <typename T>
-inline void maybe_tick_posedge(T &dut) {
-  if constexpr (has_tick_posedge<T>::value) {
-    dut.tick_posedge();
-  } else {
-    dut.tick();
-  }
-}
-
-template <typename T>
-inline void maybe_tick_negedge(T &dut) {
-  if constexpr (has_tick_negedge<T>::value) {
-    dut.tick_negedge();
-  } else {
-    dut.tick();
-  }
-}
 
 } // namespace detail
 
@@ -125,16 +87,6 @@ public:
     if (!vcd_)
       return false;
     return vcd_->add(sig, name);
-  }
-
-  // Vector signals fan out to one VCD wire per leaf lane under indexed names
-  // (e.g. "a[0][1]"), matching the per-lane probe registration convention.
-  template <typename T, std::size_t N>
-  bool vcdTrace(Vec<T, N> &sig, const std::string &name) {
-    bool ok = true;
-    for (std::size_t i = 0; i < N; ++i)
-      ok = vcdTrace(sig[i], name + "[" + std::to_string(i) + "]") && ok;
-    return ok;
   }
 
   bool enableLog(const std::string &path) {
@@ -169,27 +121,30 @@ public:
 
   void clearVcdWindow() { vcd_window_.reset(); }
 
-  void step() {
-    // Drive combinational logic before clock edges.
-    detail::maybe_comb(dut_);
+  void advanceOne() {
+    if constexpr (detail::has_step<Dut>::value) {
+      dut_.step();
+    } else {
+      detail::maybe_comb(dut_);
 
-    // Toggle all clocks that have an edge on this step.
-    for (const auto &c : clocks_) {
-      if (c.shouldToggle(time_))
-        c.toggle();
+      // Toggle all clocks that have an edge on this step.
+      for (const auto &c : clocks_) {
+        if (c.shouldToggle(time_))
+          c.toggle();
+      }
+
+      detail::maybe_comb(dut_);
     }
+  }
 
-    // Sequential update (modules detect posedges internally).
-    dut_.tick();
-    detail::maybe_transfer(dut_);
+  static constexpr std::uint64_t ticksPerStep() { return detail::has_step<Dut>::value ? 2u : 1u; }
 
-    // Re-evaluate combinational logic after state updates.
-    detail::maybe_comb(dut_);
-
+  void step() {
+    advanceOne();
     if (shouldDumpVcd(time_))
       vcd_->dump(time_);
 
-    time_++;
+    time_ += ticksPerStep();
   }
 
   void runSteps(std::uint64_t steps) {
@@ -207,6 +162,10 @@ public:
   void runCycles(std::uint64_t cycles) { runCycles(/*clockIdx=*/0, cycles); }
 
   void runCycles(std::size_t clockIdx, std::uint64_t cycles) {
+    if constexpr (detail::has_step<Dut>::value) {
+      runSteps(cycles);
+      return;
+    }
     if (clockIdx >= clocks_.size())
       return;
     const auto hp = clocks_[clockIdx].half_period_steps;
@@ -221,21 +180,31 @@ public:
   void runPosedgeCycles(std::uint64_t cycles) { runPosedgeCycles(/*clockIdx=*/0, cycles); }
 
   void runPosedgeCycles(std::size_t clockIdx, std::uint64_t cycles) {
-    if (!(clockIdx == 0u && fast_clock0_enabled_)) {
+    if constexpr (detail::has_step<Dut>::value) {
       runCycles(clockIdx, cycles);
       return;
+    } else {
+      if (!(clockIdx == 0u && fast_clock0_enabled_)) {
+        runCycles(clockIdx, cycles);
+        return;
+      }
+      runPosedgeCyclesFast(cycles);
     }
-    runPosedgeCyclesFast(cycles);
   }
 
   void runCyclesAuto(std::uint64_t cycles) { runCyclesAuto(/*clockIdx=*/0, cycles); }
 
   void runCyclesAuto(std::size_t clockIdx, std::uint64_t cycles) {
-    if (clockIdx == 0u && fast_clock0_enabled_) {
-      runPosedgeCyclesFast(cycles);
+    if constexpr (detail::has_step<Dut>::value) {
+      runCycles(clockIdx, cycles);
       return;
+    } else {
+      if (clockIdx == 0u && fast_clock0_enabled_) {
+        runPosedgeCyclesFast(cycles);
+        return;
+      }
+      runCycles(clockIdx, cycles);
     }
-    runCycles(clockIdx, cycles);
   }
 
   // Trace-aware single-cycle stepping at canonical observation points
@@ -251,6 +220,12 @@ public:
       runCyclesAuto(clockIdx, 1);
       return;
     }
+    if constexpr (detail::has_step<Dut>::value) {
+      step();
+      trace->writeCombPhase(cycle);
+      trace->writeTickPhase(cycle);
+      trace->writeCommitPhase(cycle);
+    } else {
     if (clockIdx >= clocks_.size()) {
       runCyclesAuto(clockIdx, 1);
       return;
@@ -263,9 +238,7 @@ public:
       detail::maybe_comb(dut_);
       trace->writeCombPhase(cycle);
       c.set(true);
-      dut_.tick();
       trace->writeTickPhase(cycle);
-      detail::maybe_transfer(dut_);
       detail::maybe_comb(dut_);
       trace->writeCommitPhase(cycle);
       if (shouldDumpVcd(time_))
@@ -274,8 +247,6 @@ public:
 
       // Negedge bookkeeping (no extra combinational settle needed here).
       c.set(false);
-      dut_.tick();
-      detail::maybe_transfer(dut_);
       if (shouldDumpVcd(time_))
         vcd_->dump(time_);
       time_++;
@@ -287,8 +258,9 @@ public:
     const std::uint64_t steps_per_cycle = 2u * hp;
     bool traced = false;
     for (std::uint64_t i = 0; i < steps_per_cycle; i++) {
-      // Drive combinational logic before clock edges.
-      detail::maybe_comb(dut_);
+      const bool anyRise = anyClockRisesAt(time_);
+      if (anyRise)
+        detail::maybe_comb(dut_);
 
       // Detect whether the selected clock will have a posedge on this step.
       const bool will_posedge = (!traced) && (c0.clk != nullptr) && c0.shouldToggle(time_) && (!c0.clk->toBool());
@@ -301,12 +273,8 @@ public:
           c.toggle();
       }
 
-      // Sequential update (modules detect posedges internally).
-      dut_.tick();
       if (will_posedge)
         trace->writeTickPhase(cycle);
-
-      detail::maybe_transfer(dut_);
 
       // Re-evaluate combinational logic after state updates.
       detail::maybe_comb(dut_);
@@ -319,6 +287,7 @@ public:
         vcd_->dump(time_);
       time_++;
     }
+    }
   }
 
   void reset(Wire<1> &rst, std::uint64_t cyclesAsserted = 2, std::uint64_t cyclesDeasserted = 1) {
@@ -329,6 +298,13 @@ public:
   }
 
 private:
+  bool anyClockRisesAt(std::uint64_t step) const {
+    for (const auto &c : clocks_)
+      if (c.shouldToggle(step) && c.clk && !c.clk->toBool())
+        return true;
+    return false;
+  }
+
   void runPosedgeCyclesFast(std::uint64_t cycles) {
     if (cycles == 0)
       return;
@@ -339,8 +315,6 @@ private:
         // Posedge phase.
         detail::maybe_comb(dut_);
         c.set(true);
-        detail::maybe_tick_posedge(dut_);
-        detail::maybe_transfer(dut_);
         detail::maybe_comb(dut_);
         if (shouldDumpVcd(time_))
           vcd_->dump(time_);
@@ -348,8 +322,6 @@ private:
 
         // Negedge bookkeeping (no extra combinational settle needed here).
         c.set(false);
-        detail::maybe_tick_negedge(dut_);
-        detail::maybe_transfer(dut_);
         if (shouldDumpVcd(time_))
           vcd_->dump(time_);
         time_++;
@@ -360,26 +332,15 @@ private:
     for (std::uint64_t i = 0; i < cycles; i++) {
       detail::maybe_comb(dut_);
       c.set(true);
-      detail::maybe_tick_posedge(dut_);
-      detail::maybe_transfer(dut_);
       detail::maybe_comb(dut_);
       time_++;
       c.set(false);
-      detail::maybe_tick_negedge(dut_);
-      detail::maybe_transfer(dut_);
       time_++;
     }
   }
   void stepNoDump() {
-    detail::maybe_comb(dut_);
-    for (const auto &c : clocks_) {
-      if (c.shouldToggle(time_))
-        c.toggle();
-    }
-    dut_.tick();
-    detail::maybe_transfer(dut_);
-    detail::maybe_comb(dut_);
-    time_++;
+    advanceOne();
+    time_ += ticksPerStep();
   }
 
   bool shouldDumpVcd(std::uint64_t step) const {

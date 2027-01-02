@@ -51,9 +51,20 @@ PY
   (cd "${out_dir}" && "${cpp_bin}")
 }
 
-run_case "xz_value_model_smoke" "${PYC_ROOT_DIR}/designs/examples/xz_value_model_smoke/xz_value_model_smoke_trace.json"
-run_case "reset_invalidate_order_smoke" "${PYC_ROOT_DIR}/designs/examples/reset_invalidate_order_smoke/reset_invalidate_order_smoke_trace.json"
-run_case "net_resolution_depth_smoke" ""
+run_semantic_case_line() {
+  local line="$1"
+  local case_name="" trace_cfg=""
+  IFS=$'\t' read -r case_name trace_cfg <<< "${line}"
+  run_case "${case_name}" "${trace_cfg}"
+}
+
+if ! printf '%s\t%s\n' \
+    "xz_value_model_smoke" "${PYC_ROOT_DIR}/designs/examples/xz_value_model_smoke/xz_value_model_smoke_trace.json" \
+    "reset_invalidate_order_smoke" "${PYC_ROOT_DIR}/designs/examples/reset_invalidate_order_smoke/reset_invalidate_order_smoke_trace.json" \
+    "net_resolution_depth_smoke" "" \
+  | pyc_parallel_for_each_line run_semantic_case_line; then
+  pyc_die "one or more semantic regression cases failed (see ${docs_gate_dir})"
+fi
 
 xz_out="${OUT_BASE}/xz_value_model_smoke"
 xz_top="$(python3 - "${xz_out}/project_manifest.json" <<'PY'

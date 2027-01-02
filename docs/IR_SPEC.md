@@ -134,20 +134,24 @@ feedback loops (state machines) in SSA-based MLIR.
 ### 2.4 `pyc.reg` (clocked register)
 
 ```mlir
-%q = pyc.reg %clk, %rst, %en, %next, %init : i8
+%q = pyc.reg %clk, %rst, %next, %init : i8
 ```
 
 Semantics (single register):
 
 - On `posedge %clk`:
   - if `%rst` then `q := init`
-  - else if `%en` then `q := next`
+  - else `q := next`
+
+A register has no enable operand. A held register selects its own `q` on the
+disabled arm of the next value (`%next = pyc.mux %en, %new, %q`).
 
 Common pattern (backedge):
 
 ```mlir
 %d = pyc.wire : i8
-%q = pyc.reg %clk, %rst, %en, %d, %init : i8
+%q = pyc.reg %clk, %rst, %d, %init : i8
+%next = pyc.mux %en, %new, %q : i1, i8, i8 -> i8
 pyc.assign %d, %next : i8
 ```
 
@@ -190,9 +194,8 @@ into a single region:
   - `pyc.reg` → `pyc_reg` (`runtime/verilog/pyc_reg.v`)
   - `pyc.fifo` → `pyc_fifo` (`runtime/verilog/pyc_fifo.v`)
   - `pyc.async_fifo` → `pyc_async_fifo` (`runtime/verilog/pyc_async_fifo.v`)
-  - `pyc.byte_mem` → `pyc_byte_mem` (`runtime/verilog/pyc_byte_mem.v`)
-  - `pyc.sync_mem` → `pyc_sync_mem` (`runtime/verilog/pyc_sync_mem.v`)
-  - `pyc.sync_mem_dp` → `pyc_sync_mem_dp` (`runtime/verilog/pyc_sync_mem_dp.v`)
+  - `pyc.async_mem_nm` → `pyc_async_mem_nm` (`runtime/verilog/pyc_async_mem_nm.v`)
+  - `pyc.sync_mem_nm` → `pyc_sync_mem_nm` (`runtime/verilog/pyc_sync_mem_nm.v`)
   - `pyc.cdc_sync` → `pyc_cdc_sync` (`runtime/verilog/pyc_cdc_sync.v`)
 
 `pycc` also runs `pyc-fuse-comb`, which enables emission of flattened

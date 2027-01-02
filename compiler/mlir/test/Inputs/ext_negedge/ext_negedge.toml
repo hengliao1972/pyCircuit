@@ -1,0 +1,29 @@
+[module]
+name = "ext_negedge"
+
+[[ports]]
+name = "clk"
+dir = "clock"
+width = 1
+
+[[ports]]
+name = "rst"
+dir = "reset"
+width = 1
+
+[[ports]]
+name = "d"
+dir = "in"
+width = 8
+
+[[ports]]
+name = "q"
+dir = "out"
+width = 8
+
+[comb_cut]
+d = ["q"]
+
+[backends.verilog]
+top = "negedge_reg"
+files = ["negedge_reg.v"]

@@ -3291,3 +3291,172 @@ or invalidate probe paths.
 
 **Source**
 - Follow-up in #linx-core (2026-03-01): "好继续补" after incremental build decisions.
+
+## Decision 0148: State write-intent probes read the storage itself at the post-transfer observation point
+
+**Status:** Accepted
+
+**Context / Goal**
+Decision 0053 requires an explicit "a write happened" signal independent of whether
+the value changed, which needs both a validity flag and the written value. Two-phase
+state only publishes `q` at `transfer()`, so probes were bound to a sampled-next-value
+copy (`qNext`) held next to every register. For the single-phase (tick-fused) lanes
+that copy exists purely for observation: nobody reads it unless a trace writer is
+attached, yet it is stored every edge.
+
+**Decision (strong constraint / required changes)**
+- Write-intent probes for state in a `RegLoop` bind the lane's own `q` as write data
+  and declare `write_post_transfer`; the trace writer emits those `Write` events in
+  the transfer (`XFER-OBS`) phase block.
+- Write data that is captured at the edge (memory write ports, delay heads, registers
+  still on the per-object two-phase path) stays in the tick (`TICK-OBS`) block.
+- The write-intent validity flag MUST remain observable at `XFER-OBS`: `commit()` does
+  not clear it per lane; the next edge's compute overwrites it. A per-edge
+  "commit already applied" guard keeps the falling-edge `commit()` O(1).
+- A probe MUST NOT require an extra copy of authoritative state. New observation
+  surfaces read the storage, they do not shadow it.
+
+**Implications**
+- The observation-only copy of state disappears for single-phase lanes, along with the
+  per-lane write-intent mirror bookkeeping.
+- Within a cycle the `Write` chunks now appear after the commit `CycleBegin` boundary.
+  The stream stays self-describing (the phase boundary carries the observation point),
+  so the schema id does not change.
+- Tick-fused lanes keep their validity flag from the in-compute commit until the next
+  edge; it is therefore only defined at an edge's post-transfer point. Writers must
+  sample at an observation point, never mid-cycle.
+
+**Source**
+- Single-phase commit simplification: make the fused update path the mainline and let
+  the two-phase path be the fallback for feedback, memories, delay lines and CDC.
+
+## Decision 0149: Byte-addressed memory is one N-read × M-write op with explicit static init
+
+**Status:** Accepted
+
+**Context / Goal**
+`pyc.byte_mem` is a 1R1W prototype. Chisel `Mem` needs N asynchronous reads and
+M writes, and ROM-style arrays need contents at time 0 instead of a deep mux
+tree. Keeping the old op name would hide both the port shape and the new init
+contract.
+
+**Decision (strong constraint / required changes)**
+- Replace `pyc.byte_mem` with `pyc.async_mem_nm` (no compatibility alias):
+  combinational read, synchronous byte-enable write, byte-addressed `depth`,
+  N read ports (optional `ren` output gate) and M write ports. Higher write
+  index wins a same-address conflict; reads observe the pre-transfer array
+  (Decision 0114/0122 default RDW).
+- Both `pyc.async_mem_nm` and `pyc.sync_mem_nm` accept an optional `init`
+  hex string attribute in address order. Async length is `depth` bytes; sync
+  length is `depth * ceil(dataWidth/8)` bytes (each entry little-endian).
+  Init is visible at time 0 and is not cleared by reset (Decision 0115).
+- Verifiers reject malformed init length/hex, invalid port counts and type
+  mismatches. Backends lower init explicitly: C++ constructor data; Verilog
+  `initial` from an `INIT_LEN`/`INIT_DATA` parameter (no external file).
+- Dead-state elimination must not erase a memory that carries `init` or whose
+  read results are still used.
+
+**Implications**
+- Hard break for textual `.pyc` users of `pyc.byte_mem`; migrate to
+  `pyc.async_mem_nm` with one read port.
+- Large inline init grows generated sources; the async primitive keeps
+  `INIT_MEMH` for external images.
+
+## Decision 0150: Generated modules expose `eval()` + `step()`; the sequential sweeps become private
+
+## Decision 0151: State primitives have no enable operand; holds are data-path muxes
+
+**Status:** Accepted
+
+**Context / Goal**
+The generated module surface exposed `tick_sample()` / `tick_commit()` (and
+`tick_fall()` from the step model) as public verbs, so every parent and every
+hand-written driver had to call the sequential sweeps in the right phase and
+parents carried two extra cross-class call forms per child per phase. Decision
+0150 was originally drafted against the edge-driven model, where `eval()`
+classified the clock and ran the sweeps itself; the merged step model (#188,
+#190) instead owns the cadence in a single `step()` entry and the sequential
+primitives no longer detect clock levels themselves. The remaining contract is
+that the sequential sweeps are private implementation details of the module.
+
+**Decision (strong constraint / required changes)**
+- A generated module's public surface is `eval()` (combinational settle, used
+  by combinational checks and the parent's combinational eval cache) and
+  `step()` (the single full-cycle driver from #188: `eval()`, `tick_sample()`,
+  `tick_commit()`, `eval()`, then `tick_fall()` + `eval()` when the module
+  contains a clocked ext module).
+- `tick_sample()`, `tick_commit()` and `tick_fall()` are private. A generated
+  module declares `friend struct pyc::cpp::ChildAccess`; the template helpers
+  `ChildAccess::tick(child)` (sample + commit) and
+  `ChildAccess::tick_fall(child)` are the only cross-module sequence entry
+  points.
+- Parent sampling sweep (private `tick_sample()`): snapshot every child's input
+  ports; clocked ext children also receive their rising clock level and
+  `tick_sample()`. Generated children are not ticked in this sweep.
+- Parent commit sweep (private `tick_commit()`): ext children receive their
+  `tick_commit()`; every stateful generated child is fired with one
+  `ChildAccess::tick(*child)` call; comb-only children are not fired. All child
+  input snapshots are taken before any child can commit, preserving the
+  sample-before-publish barrier across the hierarchy.
+- Parent fall sweep (private `tick_fall()`): clocked ext children are driven to
+  the falling half directly; generated children with `_pyc_has_fall` are
+  recursed into through `ChildAccess::tick_fall`.
+- The root driver (`pyc_tb.hpp` Testbench) detects `step()` and calls it once
+  per period (two time units per period, unchanged). The `tick_posedge()` /
+  `tick_negedge()` trait surface and the `maybe_tick_*` helpers are removed;
+  the non-step fallback only toggles clocks around `eval()`.
+- Ext modules keep the user-facing three-verb ABI unchanged: the parent calls
+  `eval()` / `tick_sample()` / `tick_commit()` per half-phase as before
+  (last_clk discipline preserved). Leaf runtime components (registers, delay
+  lines, loops, FIFOs, memories, CDC) also keep their three-verb protocol; they
+  are runtime-internal and driven by the generated sweeps.
+- No compatibility alias: the public tick verbs disappear from generated
+  modules in the pyc4.0 hard break (Decision 0001). Hand-written drivers use
+  `eval()` for combinational checks and `step()` for full cycles.
+
+**Implications**
+- Per-child call forms drop from three public verbs (`tick_sample()`,
+  `tick_commit()`, `eval()`) to two (`eval()` and the single private-sweep
+  helper `ChildAccess::tick`); a parent no longer calls a child's sampling and
+  commit sweeps as two separate cross-class verbs.
+- The fall sweep stays a single root-driven recursive pass after the final
+  `eval()` (the nested clocked-ext ordering of #190), now reached through
+  `ChildAccess::tick_fall`.
+- The two-phase barrier, the instance eval cache invalidation and the `step()`
+  cycle semantics of #188/#190 are unchanged.
+- Drivers and white-box test gates use `eval()` where they previously called
+  the public tick verbs; testbench code no longer carries split posedge/negedge
+  trait branches.
+
+Every C++ `RegLoop` lane and `pycReg` read an enable wire, so the emitter had
+to group registers by `(clock, reset, enable)` and a design with per-register enables
+ended up with one loop per register. The enable only selects between "take
+`next`" and "hold", which is data-path logic. Carrying it through the IR also
+forced every pass, both emitters and the runtime to handle a second data input.
+
+**Decision (strong constraint / required changes)**
+- `pyc.reg` is `(clk, rst, next, init)` and `pyc.delay_line` is
+  `(clk, rst, next, init)` with `depth`. Neither has an enable operand. This is a
+  hard break: MLIR with the five-operand form does not parse.
+- Producers express a hold in the data path: `next = pyc.mux en, new, q`. The
+  Python frontend emits this mux whenever a register write has a non-constant
+  enable; a constant-true enable emits no mux.
+- `pyc_reg.hpp`, `pyc_state_loop.hpp`, `pyc_reg.v`, `CppEmitter` and
+  `VerilogEmitter` have no enable input. State loops group by clock domain and
+  reset.
+- Passes that recognize registers treat the hold arm as part of the next value:
+  `pyc-merge-reg-copies` and `pyc-pack-i1-regs` match the hold mux;
+  `pyc-combine-delay-chains` and `pyc-retime-pipelines` do not fold held chains,
+  because each stage feeds back its own `q`.
+
+**Implications**
+- Amends Decision 0049 for `pyc.reg`: a disabled register rewrites its current
+  value instead of skipping the write. The observable value is unchanged.
+- Amends Decisions 0053/0148 for register write probes: a probed register records
+  a `Write` event on every non-reset clock edge. No enable-derived write intent is
+  available for registers. Memory write probes keep their write-enable intent.
+- External producers of pyc MLIR (e.g. fir2pyc) must emit the four-operand form.
+
+**Source**
+- PR #153 review: move the enable fold into frontend IR generation so `pyc.reg`
+  carries no `en`.

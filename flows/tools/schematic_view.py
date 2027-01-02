@@ -353,7 +353,6 @@ def build_graph(
         if inst.module_type == "pyc_reg":
             q_sig = inst.connections.get("q", "")
             d_sig = resolve(inst.connections.get("d", ""))
-            en_sig = resolve(inst.connections.get("en", ""))
             width = inst.params.get("WIDTH", "1")
 
             # Find what the Q output drives (its resolved name)
@@ -378,8 +377,6 @@ def build_graph(
             srcs = []
             if d_sig:
                 srcs.append(d_sig)
-            if en_sig and en_sig != d_sig:
-                srcs.append(en_sig)
 
             node_name = q_sig
             nodes[node_name] = Node(

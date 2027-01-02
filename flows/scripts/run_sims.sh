@@ -281,16 +281,6 @@ PY
   fi
 }
 
-while IFS=$'\t' read -r name _design tb _cfg _tier; do
-  [[ -n "${name}" ]] || continue
-  trace_cfg=""
-  if [[ "${name}" == "bundle_probe_expand" || "${name}" == "trace_dsl_smoke" || "${name}" == "xz_value_model_smoke" || "${name}" == "reset_invalidate_order_smoke" ]]; then
-    trace_cfg="${PYC_ROOT_DIR}/designs/examples/${name}/${name}_trace.json"
-    [[ -f "${trace_cfg}" ]] || trace_cfg=""
-  fi
-  run_case_examples "example_${name}" "${tb}" "${trace_cfg}"
-done < <(python3 "${DISCOVER}" --root "${PYC_ROOT_DIR}/designs/examples" --tier normal --format tsv)
-
 run_case_nonexample() {
   local name="$1"
   local src="$2"
@@ -314,12 +304,103 @@ run_case_nonexample() {
   fi
 }
 
-run_case_nonexample issq "${PYC_ROOT_DIR}/designs/IssueQueue/tb_issq.py"
-run_case_nonexample regfile "${PYC_ROOT_DIR}/designs/RegisterFile/tb_regfile.py"
-run_case_nonexample bypass_unit "${PYC_ROOT_DIR}/designs/BypassUnit/tb_bypass_unit.py"
+# One case line: <kind>\t<name>\t<source>\t<trace_cfg> (kind: example|nonexample).
+run_sim_case_line() {
+  local line="$1"
+  local kind="" name="" src="" trace_cfg=""
+  IFS=$'\t' read -r kind name src trace_cfg <<< "${line}"
+  if [[ "${kind}" == "example" ]]; then
+    run_case_examples "${name}" "${src}" "${trace_cfg}"
+  else
+    run_case_nonexample "${name}" "${src}"
+  fi
+}
+
+# Build the ordered case list first (so PYC_SIM_RESUME_FROM_CASE keeps its
+# meaning), then dispatch: serially by default, or with PYC_CASE_JOBS workers.
+sim_cases=()
+
+while IFS=$'\t' read -r name _design tb _cfg _tier; do
+  [[ -n "${name}" ]] || continue
+  if ! should_run_case "example_${name}"; then
+    continue
+  fi
+  trace_cfg=""
+  if [[ "${name}" == "bundle_probe_expand" || "${name}" == "trace_dsl_smoke" || "${name}" == "xz_value_model_smoke" || "${name}" == "reset_invalidate_order_smoke" ]]; then
+    trace_cfg="${PYC_ROOT_DIR}/designs/examples/${name}/${name}_trace.json"
+    [[ -f "${trace_cfg}" ]] || trace_cfg=""
+  fi
+  sim_cases+=("example"$'\t'"example_${name}"$'\t'"${tb}"$'\t'"${trace_cfg}")
+done < <(python3 "${DISCOVER}" --root "${PYC_ROOT_DIR}/designs/examples" --tier normal --format tsv)
+
+if should_run_case "issq"; then
+  sim_cases+=("nonexample"$'\t'"issq"$'\t'"${PYC_ROOT_DIR}/designs/IssueQueue/tb_issq.py"$'\t')
+fi
+if should_run_case "regfile"; then
+  sim_cases+=("nonexample"$'\t'"regfile"$'\t'"${PYC_ROOT_DIR}/designs/RegisterFile/tb_regfile.py"$'\t')
+fi
+if should_run_case "bypass_unit"; then
+  sim_cases+=("nonexample"$'\t'"bypass_unit"$'\t'"${PYC_ROOT_DIR}/designs/BypassUnit/tb_bypass_unit.py"$'\t')
+fi
+if should_run_case "ext_dct8"; then
+  sim_cases+=("nonexample"$'\t'"ext_dct8"$'\t'"${PYC_ROOT_DIR}/designs/examples/ext_dct8/tb_ext_dct8.py"$'\t')
+fi
+if should_run_case "async_mem_nm_ports"; then
+  sim_cases+=("example"$'\t'"async_mem_nm_ports"$'\t'"${PYC_ROOT_DIR}/designs/examples/async_mem_nm_ports/tb_async_mem_nm_ports.py"$'\t')
+fi
 
 if [[ -n "${resume_from_case}" && "${resume_seen}" -eq 0 ]]; then
   pyc_die "resume case not found: ${resume_from_case}"
+fi
+
+if [[ "${#sim_cases[@]}" -gt 0 ]]; then
+  if ! printf '%s\n' "${sim_cases[@]}" | pyc_parallel_for_each_line run_sim_case_line; then
+    pyc_die "one or more simulation cases failed (see ${case_log_root})"
+  fi
+fi
+
+# RTL primitive gate: an async_mem_nm with a narrow address must survive synthesis.
+# Out-of-range part selects on a narrow address (e.g. `raddr[31:0]` when
+# ADDR_WIDTH < 32) leave the address undefined, which lets synthesis remove the
+# whole storage while simulation still passes; only synthesis can catch it.
+if command -v yosys >/dev/null 2>&1; then
+  bm_dir="$(pyc_out_root)/rtl-primitives/async_mem_synth"
+  rm -rf "${bm_dir}" >/dev/null 2>&1 || true
+  mkdir -p "${bm_dir}"
+  cat > "${bm_dir}/top.v" <<'V'
+module top (
+  input             clk,
+  input  [6:0]      raddr,
+  output [31:0]     rdata,
+  input             wvalid,
+  input  [6:0]      waddr,
+  input  [31:0]     wdata,
+  input  [3:0]      wstrb
+);
+  pyc_async_mem_nm #(.ADDR_WIDTH(7), .DATA_WIDTH(32), .DEPTH(128), .R_PORTS(1), .W_PORTS(1)) u_mem (
+    .clk(clk),
+    .rens(1'b1),
+    .raddrs(raddr),
+    .rdatas(rdata),
+    .wvalids(wvalid),
+    .waddrs(waddr),
+    .wdatas(wdata),
+    .wstrbs(wstrb)
+  );
+endmodule
+V
+  pyc_log "rtl(primitive) pyc_async_mem_nm: ADDR_WIDTH=7 synthesis gate"
+  if ! yosys -p "read_verilog ${bm_dir}/top.v ${PYC_ROOT_DIR}/runtime/verilog/pyc_async_mem_nm.v; \
+      synth_xilinx -family xcup -nodsp -flatten -top top; stat" >"${bm_dir}/yosys.log" 2>&1; then
+    pyc_die "pyc_async_mem_nm synthesis gate failed to run (see ${bm_dir}/yosys.log)"
+  fi
+  lcs="$(sed -n 's/^ *Estimated number of LCs: *\([0-9][0-9]*\).*/\1/p' "${bm_dir}/yosys.log" | tail -1)"
+  if [[ -z "${lcs}" || "${lcs}" -le 0 ]]; then
+    pyc_die "pyc_async_mem_nm storage optimized away at ADDR_WIDTH=7 (LCs=${lcs:-missing}; see ${bm_dir}/yosys.log)"
+  fi
+  pyc_log "rtl(primitive) pyc_async_mem_nm: ${lcs} LCs retained"
+else
+  pyc_warn "yosys not found; skipping pyc_async_mem_nm synthesis gate"
 fi
 
 cat > "${docs_gate_dir}/run_sims_summary.json" <<EOF
