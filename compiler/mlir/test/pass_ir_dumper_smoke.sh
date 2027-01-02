@@ -23,7 +23,7 @@ if [[ ! -x "${PYCC}" ]]; then
 fi
 
 for flag in dump-pass-ir dump-pass-ir-phase dump-pass-ir-filter dump-pass-ir-max-lines; do
-  if ! "${PYCC}" --help 2>&1 | grep -q -- "--${flag}"; then
+  if ! "${PYCC}" --help 2>&1 | grep > /dev/null -- "--${flag}"; then
     echo "fail: pycc missing --${flag} flag" >&2
     exit 1
   fi

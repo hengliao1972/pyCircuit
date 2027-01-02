@@ -21,17 +21,17 @@ if [[ ! -f "${RUNTIME_INCLUDE}/cpp/pyc_sim.hpp" ]]; then
   exit 1
 fi
 
-if "${PYCC}" --help 2>&1 | grep -q -- '--cpp-localize-members'; then
+if "${PYCC}" --help 2>&1 | grep > /dev/null -- '--cpp-localize-members'; then
   echo "fail: --cpp-localize-members must stay removed (placement is always-on)" >&2
   exit 1
 fi
-if ! "${PYCC}" --help 2>&1 | grep -q -- '--cpp-compile-budget'; then
+if ! "${PYCC}" --help 2>&1 | grep > /dev/null -- '--cpp-compile-budget'; then
   echo "fail: pycc missing --cpp-compile-budget (Davinci passes =false on hierarchical cores)" >&2
   exit 1
 fi
 
 if [[ -x "${PYC_OPT}" ]]; then
-  if ! "${PYC_OPT}" --help 2>&1 | grep -q 'pyc-cpp-placement'; then
+  if ! "${PYC_OPT}" --help 2>&1 | grep > /dev/null 'pyc-cpp-placement'; then
     echo "fail: pyc-opt missing pyc-cpp-placement pass" >&2
     exit 1
   fi

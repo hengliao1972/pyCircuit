@@ -18,7 +18,7 @@ if [[ ! -f "${RUNTIME_INCLUDE}/cpp/pyc_sim.hpp" ]]; then
   exit 1
 fi
 
-if ! "${PYCC}" --help 2>&1 | grep -q -- '--cpp-pch'; then
+if ! "${PYCC}" --help 2>&1 | grep > /dev/null -- '--cpp-pch'; then
   echo "fail: pycc missing --cpp-pch flag" >&2
   exit 1
 fi

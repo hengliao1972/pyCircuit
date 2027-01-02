@@ -20,7 +20,7 @@ if [[ ! -x "${PYCC}" ]]; then
   exit 0
 fi
 
-if "${PYCC}" --help 2>&1 | grep -q -- "--comb-update"; then
+if "${PYCC}" --help 2>&1 | grep > /dev/null -- "--comb-update"; then
   echo "fail: pycc still exposes removed --comb-update" >&2
   exit 1
 fi
